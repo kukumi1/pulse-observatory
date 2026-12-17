@@ -15,3 +15,4 @@ pulse-server/data
 pulse-server/frontend-live/public
 pulse-server/test_*.py
 pulse-server/test_*.cjs
+docs

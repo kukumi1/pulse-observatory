@@ -16,3 +16,5 @@ __pycache__/
 pulse-server/data/
 pulse-server/frontend-live/public/
 node_modules/
+docs/.vitepress/dist/
+docs/.vitepress/cache/
