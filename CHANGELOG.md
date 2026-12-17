@@ -2,6 +2,11 @@
 
 All notable changes to **Pulse Observatory (心率跳动)** are documented in this file.
 
+## [1.1.1] - 2026-12-17
+
+### Added
+- **Manual Billing-Cycle Traffic Calibration**: Added a `GB` / `TB` current-cycle used traffic calibration input to both the **Edit Machine** dialog (`校准本周期已用`) and **Add Machine / Enrollment Preset** (`本周期已用流量`), allowing operators to align mid-cycle or reinstalled VPS traffic quotas directly with upstream provider panels without altering the permanent daily traffic ledger; cycle-scoped offsets automatically expire on the next billing reset date.
+
 ## [1.1.0] - 2026-12-17
 
 ### Added

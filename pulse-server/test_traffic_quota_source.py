@@ -529,6 +529,194 @@ class TrafficQuotaAndTestControlTests(unittest.TestCase):
                 finally:
                     srv.shutdown()
 
+    def test_manual_cycle_used_calibration_and_cycle_rollover(self) -> None:
+        gb = 1024**3
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / 'calibrate.sqlite3'
+            with server.PulseServer(
+                ('127.0.0.1', 0),
+                db_path,
+                'AdminPass123456!',
+                'https://pulse.example.invalid',
+                auto_seed_cn=True,
+            ) as srv:
+                t = threading.Thread(target=srv.serve_forever, daemon=True)
+                t.start()
+                try:
+                    base = f'http://127.0.0.1:{srv.server_port}'
+                    cookie_hdr: dict[str, str] = {}
+
+                    def req(path: str, body: dict | None = None, bearer: str | None = None):
+                        headers = {'Accept': 'application/json'}
+                        if bearer:
+                            headers['Authorization'] = f'Bearer {bearer}'
+                        else:
+                            if body is not None:
+                                headers['Origin'] = 'https://pulse.example.invalid'
+                            if cookie_hdr:
+                                headers.update(cookie_hdr)
+                        data = None
+                        if body is not None:
+                            data = json.dumps(body).encode('utf-8')
+                            headers['Content-Type'] = 'application/json'
+                        m = 'POST' if body is not None else 'GET'
+                        request = urllib.request.Request(base + path, data=data, headers=headers, method=m)
+                        with urllib.request.urlopen(request, timeout=10) as resp:
+                            sc = resp.headers.get('Set-Cookie')
+                            if sc and 'pulse_admin=' in sc:
+                                cookie_hdr['Cookie'] = sc.split(';', 1)[0]
+                            return json.loads(resp.read().decode('utf-8'))
+
+                    req('/api/admin/session', {'username': 'admin', 'password': 'AdminPass123456!'})
+
+                    # 1. Enrollment preset with initial used traffic (10.5 GB / 500 GB)
+                    init_used = round(10.5 * gb)
+                    limit_500g = 500 * gb
+                    enr = req('/api/admin/enrollments', {
+                        'name': 'JP-Pro-Node',
+                        'provider': 'ExampleCloud',
+                        'price': '$21.9 / 月',
+                        'expires_at': '2027-01-08',
+                        'auto_publish': True,
+                        'traffic_config': {
+                            'limit_bytes': limit_500g,
+                            'mode': 'sum',
+                            'reset_mode': 'auto',
+                            'warn_pct': 85,
+                            'set_used_bytes': init_used,
+                        },
+                    })
+                    enrolled = req('/api/agent/enroll', {'token': enr['token'], 'hostname': 'jp-pro'})
+                    nid = enrolled['id']
+                    atok = enrolled['token']
+
+                    def mk_metrics(rx_tot: int, tx_tot: int) -> dict:
+                        return {
+                            'cpu_percent': 2.0,
+                            'memory_used_bytes': 100 * 1024 * 1024,
+                            'memory_total_bytes': 1024 * 1024 * 1024,
+                            'root_disk_used_bytes': 2 * gb,
+                            'root_disk_total_bytes': 20 * gb,
+                            'rx_bytes_per_second': 0.0,
+                            'tx_bytes_per_second': 0.0,
+                            'rx_total_bytes': rx_tot,
+                            'tx_total_bytes': tx_tot,
+                        }
+
+                    req('/api/agent/heartbeat', {
+                        'hostname': 'jp-pro', 'os': 'Debian 13', 'agent_version': '2.12.1',
+                        'uptime_seconds': 100, 'ipv6_configured': True,
+                        'metrics': mk_metrics(1000, 2000),
+                    }, bearer=atok)
+                    adm_n0 = next(x for x in req('/api/admin/nodes')['nodes'] if x['id'] == nid)
+                    self.assertEqual(adm_n0['traffic_quota']['used_bytes'], init_used)
+
+                    # 2. Agent accrues 38.3 GB raw traffic -> calibrate manually to 61.01 GB
+                    raw_38_3 = round(38.3 * gb)
+                    rx_part = round(20.0 * gb)
+                    tx_part = raw_38_3 - rx_part
+                    req('/api/agent/heartbeat', {
+                        'hostname': 'jp-pro', 'os': 'Debian 13', 'agent_version': '2.12.1',
+                        'uptime_seconds': 200, 'ipv6_configured': True,
+                        'metrics': mk_metrics(1000 + rx_part, 2000 + tx_part),
+                    }, bearer=atok)
+
+                    target_61_01 = round(61.01 * gb)
+                    req(f'/api/admin/nodes/{nid}/edit', {
+                        'name': 'JP-Pro-Node',
+                        'provider': 'ExampleCloud',
+                        'price': '$21.9 / 月',
+                        'expires_at': '2027-01-08',
+                        'traffic_config': {
+                            'limit_bytes': limit_500g,
+                            'mode': 'sum',
+                            'reset_mode': 'auto',
+                            'warn_pct': 85,
+                            'set_used_bytes': target_61_01,
+                        },
+                    })
+
+                    adm_n1 = next(x for x in req('/api/admin/nodes')['nodes'] if x['id'] == nid)
+                    pub_n1 = next(x for x in req('/api/nodes')['nodes'] if x['id'] == nid)
+                    self.assertEqual(adm_n1['traffic_quota']['used_bytes'], target_61_01)
+                    self.assertEqual(pub_n1['traffic_quota']['used_bytes'], target_61_01)
+                    self.assertEqual(pub_n1['traffic_quota']['remaining_bytes'], limit_500g - target_61_01)
+
+                    # Permanent daily ledger remains untouched at 38.3 GB
+                    ledger = req('/api/admin/traffic/daily?days=30')
+                    self.assertEqual(ledger['total_rx_bytes'] + ledger['total_tx_bytes'], raw_38_3)
+
+                    # 3. Subsequent edit without set_used_bytes preserves the calibrated offset
+                    req(f'/api/admin/nodes/{nid}/edit', {
+                        'name': 'JP-Pro-Node-Renamed',
+                        'provider': 'ExampleCloud',
+                        'price': '$21.9 / 月',
+                        'expires_at': '2027-01-08',
+                        'traffic_config': {
+                            'limit_bytes': limit_500g,
+                            'mode': 'sum',
+                            'reset_mode': 'auto',
+                            'warn_pct': 85,
+                        },
+                    })
+                    adm_n2 = next(x for x in req('/api/admin/nodes')['nodes'] if x['id'] == nid)
+                    self.assertEqual(adm_n2['traffic_quota']['used_bytes'], target_61_01)
+
+                    # 4. Calibrate upward to 500 GB -> triggers pause; then calibrate downward to 12.5 GB -> resumes!
+                    req(f'/api/admin/nodes/{nid}/edit', {
+                        'name': 'JP-Pro-Node-Renamed',
+                        'provider': 'ExampleCloud',
+                        'price': '$21.9 / 月',
+                        'expires_at': '2027-01-08',
+                        'traffic_config': {
+                            'limit_bytes': limit_500g,
+                            'mode': 'sum',
+                            'reset_mode': 'auto',
+                            'warn_pct': 85,
+                            'set_used_bytes': limit_500g,
+                        },
+                    })
+                    hb_paused = req('/api/agent/heartbeat', {
+                        'hostname': 'jp-pro', 'os': 'Debian 13', 'agent_version': '2.12.1',
+                        'uptime_seconds': 210, 'ipv6_configured': True,
+                        'metrics': mk_metrics(1000 + rx_part, 2000 + tx_part),
+                    }, bearer=atok)
+                    self.assertEqual(hb_paused['targets'], [])
+
+                    target_12_5 = round(12.5 * gb)
+                    req(f'/api/admin/nodes/{nid}/edit', {
+                        'name': 'JP-Pro-Node-Renamed',
+                        'provider': 'ExampleCloud',
+                        'price': '$21.9 / 月',
+                        'expires_at': '2027-01-08',
+                        'traffic_config': {
+                            'limit_bytes': limit_500g,
+                            'mode': 'sum',
+                            'reset_mode': 'auto',
+                            'warn_pct': 85,
+                            'set_used_bytes': target_12_5,
+                        },
+                    })
+                    hb_resumed = req('/api/agent/heartbeat', {
+                        'hostname': 'jp-pro', 'os': 'Debian 13', 'agent_version': '2.12.1',
+                        'uptime_seconds': 220, 'ipv6_configured': True,
+                        'metrics': mk_metrics(1000 + rx_part, 2000 + tx_part),
+                    }, bearer=atok)
+                    self.assertGreater(len(hb_resumed['targets']), 0)
+                    adm_n3 = next(x for x in req('/api/admin/nodes')['nodes'] if x['id'] == nid)
+                    self.assertEqual(adm_n3['traffic_quota']['used_bytes'], target_12_5)
+
+                    # 5. Next billing cycle rollover automatically drops previous cycle's manual offset
+                    next_reset_str = adm_n3['traffic_quota']['next_reset']
+                    y, m, d = (int(p) for p in next_reset_str.split('-'))
+                    future_ts = int(dt.datetime(y, m, d, 12, 0, tzinfo=traffic_ledger.BEIJING_TZ).timestamp())
+                    with srv.connection() as conn:
+                        nrow = conn.execute('SELECT * FROM nodes WHERE id=?', (nid,)).fetchone()
+                        q_future = traffic_ledger.evaluate_quotas_batch(conn, [nrow], now_ts=future_ts)[nid]
+                        self.assertEqual(q_future['used_bytes'], 0)
+                finally:
+                    srv.shutdown()
+
 
 if __name__ == '__main__':
     unittest.main()

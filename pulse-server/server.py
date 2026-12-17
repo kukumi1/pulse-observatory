@@ -133,7 +133,7 @@ from speed_catalog import (
 )
 from traffic_ledger import (
     CN_INTERVAL_CHOICES, CN_PROVINCES, TRAFFIC_LEDGER_SCHEMA,
-    apply_cycle_reset_offset, build_ledger_traffic_summaries,
+    apply_cycle_reset_offset, apply_cycle_used_target, build_ledger_traffic_summaries,
     effective_cn_interval, ensure_traffic_columns_and_backfill,
     evaluate_quotas_batch, filter_targets_for_node_tests,
     parse_tests_config, parse_traffic_config, query_daily_traffic_ledger,
@@ -3256,10 +3256,12 @@ def enrollment_preset(ebody: dict) -> dict:
     elif not p_ar:
         p_rc=''
     try:
-        p_tr_cfg, _ = validate_traffic_config(ebody.get('traffic_config'))
+        p_tr_cfg, p_target_used = validate_traffic_config(ebody.get('traffic_config'))
         p_ts_cfg = validate_tests_config(ebody.get('tests_config'))
     except ValueError as e:
         raise Problem(400, str(e)) from None
+    if p_target_used is not None and int(p_tr_cfg['limit_bytes']) > 0:
+        p_tr_cfg = apply_cycle_used_target(None, None, p_tr_cfg, p_exp, p_target_used)
     return {
         'name': text(ebody,'name',100),
         'provider': text(ebody,'provider',100),
@@ -5900,10 +5902,12 @@ class Handler(BaseHTTPRequestHandler):
                     elif not ar_val:
                         rc_val=''
                     try:
-                        c_tr_cfg, _ = validate_traffic_config(cbody.get('traffic_config'))
+                        c_tr_cfg, c_target_used = validate_traffic_config(cbody.get('traffic_config'))
                         c_ts_cfg = validate_tests_config(cbody.get('tests_config'))
                     except ValueError as e:
                         raise Problem(400, str(e)) from None
+                    if c_target_used is not None and int(c_tr_cfg['limit_bytes']) > 0:
+                        c_tr_cfg = apply_cycle_used_target(None, None, c_tr_cfg, exp_val, c_target_used)
                     with self.server.connection() as c:
                         i=next_node_id(c)
                         next_ord=next_node_sort_order(c)
@@ -5949,10 +5953,10 @@ class Handler(BaseHTTPRequestHandler):
                             if auto_grp: nf[5]=auto_grp
                         cur_tr_cfg = parse_traffic_config(row['traffic_config_json'])
                         cur_ts_cfg = parse_tests_config(row['tests_config_json'])
-                        reset_cyc_now = False
+                        target_used_bytes: int | None = None
                         try:
                             if 'traffic_config' in body:
-                                next_tr_cfg, reset_cyc_now = validate_traffic_config(body.get('traffic_config'), cur_tr_cfg)
+                                next_tr_cfg, target_used_bytes = validate_traffic_config(body.get('traffic_config'), cur_tr_cfg)
                             else:
                                 next_tr_cfg = cur_tr_cfg
                             if 'tests_config' in body:
@@ -5961,8 +5965,8 @@ class Handler(BaseHTTPRequestHandler):
                                 next_ts_cfg = cur_ts_cfg
                         except ValueError as e:
                             raise Problem(400, str(e)) from None
-                        if reset_cyc_now:
-                            next_tr_cfg = apply_cycle_reset_offset(c, i, next_tr_cfg, exp_val)
+                        if target_used_bytes is not None:
+                            next_tr_cfg = apply_cycle_used_target(c, i, next_tr_cfg, exp_val, target_used_bytes)
                         if 'traffic_config' in body:
                             c.execute("DELETE FROM alert_states WHERE state_key=?", (f'traffic:{i}',))
                         c.execute('UPDATE nodes SET name=?,provider=?,location=?,specs=?,price=?,expires_at=?,auto_renew=?,renew_cycle=?,group_name=?,group_manual=?,traffic_config_json=?,tests_config_json=? WHERE id=?',(*nf[:5],exp_val,1 if ar_val else 0,rc_val,nf[5],manual_flag,serialize_traffic_config(next_tr_cfg),serialize_tests_config(next_ts_cfg),i))

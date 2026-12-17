@@ -836,6 +836,14 @@ const TRAFFIC_MODE_SHORT = { sum: '总和', max: '双向', out: '单向出站' }
 const GB_BYTES = 1024 ** 3;
 const TB_BYTES = 1024 ** 4;
 
+function fmtQuotaBytes(v) {
+  if (!Number.isFinite(v) || v <= 0) return '0 B';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  let i = 0, n = v;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  if (i === 0) return `${Math.round(n)} B`;
+  return `${n.toFixed(2).replace(/\.0+$|(\.\d*[1-9])0+$/, '$1')} ${u[i]}`;
+}
 function parseTrafficLimitBytes(prefix) {
   const raw = text($(prefix + '-traffic-limit')?.value || '');
   if (!raw) return 0;
@@ -845,6 +853,15 @@ function parseTrafficLimitBytes(prefix) {
   const unit = $(prefix + '-traffic-unit')?.value === 'TB' ? TB_BYTES : GB_BYTES;
   return Math.round(num * unit);
 }
+function parseTrafficUsedBytes(prefix) {
+  const raw = text($(prefix + '-traffic-used')?.value || '');
+  if (!raw) return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 0) return NaN;
+  if (num === 0) return 0;
+  const unit = $(prefix + '-traffic-used-unit')?.value === 'TB' ? TB_BYTES : GB_BYTES;
+  return Math.round(num * unit);
+}
 function syncTrafficComboState(prefix) {
   const bytes = parseTrafficLimitBytes(prefix);
   const active = Number.isFinite(bytes) && bytes > 0;
@@ -852,9 +869,15 @@ function syncTrafficComboState(prefix) {
   const rstEl = $(prefix + '-traffic-reset');
   const dayEl = $(prefix + '-traffic-day');
   const warnEl = $(prefix + '-traffic-warn');
+  const usedWrap = $(prefix + '-traffic-used-wrap');
+  const usedEl = $(prefix + '-traffic-used');
+  const usedUnitEl = $(prefix + '-traffic-used-unit');
   if (wrap) wrap.classList.toggle('is-disabled', !active);
   if (rstEl) rstEl.disabled = !active;
   if (warnEl) warnEl.disabled = !active;
+  if (usedWrap) usedWrap.classList.toggle('is-disabled', !active);
+  if (usedEl) usedEl.disabled = !active;
+  if (usedUnitEl) usedUnitEl.disabled = !active;
   const isDay = rstEl?.value === 'day';
   if (dayEl) {
     dayEl.hidden = !isDay;
@@ -881,8 +904,16 @@ function readTrafficCombo(prefix) {
     reset_day: resetDay,
     warn_pct: warnPct
   };
-  if (prefix === 'edit' && $('edit-traffic-reset-now')?.checked) {
-    out.reset_cycle_now = true;
+  if (out.limit_bytes > 0) {
+    const usedBytes = parseTrafficUsedBytes(prefix);
+    if (usedBytes !== null) {
+      if (!Number.isFinite(usedBytes) || usedBytes < 0 || usedBytes > 1e18) {
+        throw new ApiError('本周期已用流量请输入有效的非负数字（留空代表保持当前累计值）。');
+      }
+      out.set_used_bytes = usedBytes;
+    } else if (prefix === 'edit' && $('edit-traffic-reset-now')?.checked) {
+      out.reset_cycle_now = true;
+    }
   }
   return out;
 }
@@ -893,6 +924,8 @@ function fillTrafficCombo(prefix, cfg = null, quota = null) {
   const rstEl = $(prefix + '-traffic-reset');
   const dayEl = $(prefix + '-traffic-day');
   const warnEl = $(prefix + '-traffic-warn');
+  const usedEl = $(prefix + '-traffic-used');
+  const usedUnitEl = $(prefix + '-traffic-used-unit');
   const limBytes = Number(cfg?.limit_bytes) || 0;
   if (limEl && unitEl) {
     if (limBytes <= 0) {
@@ -906,6 +939,8 @@ function fillTrafficCombo(prefix, cfg = null, quota = null) {
       limEl.value = String(Math.round((limBytes / GB_BYTES) * 100) / 100);
     }
   }
+  if (usedEl) usedEl.value = '';
+  if (usedUnitEl) usedUnitEl.value = 'GB';
   if (modeEl) modeEl.value = ['sum', 'max', 'out'].includes(cfg?.mode) ? cfg.mode : 'sum';
   if (rstEl) rstEl.value = ['auto', 'day', 'never'].includes(cfg?.reset_mode) ? cfg.reset_mode : 'auto';
   if (dayEl) dayEl.value = String(Number(cfg?.reset_day) >= 1 && Number(cfg?.reset_day) <= 31 ? Number(cfg.reset_day) : 1);
@@ -918,6 +953,11 @@ function fillTrafficCombo(prefix, cfg = null, quota = null) {
     const qTxt = $('edit-traffic-quota-text');
     const rstNow = $('edit-traffic-reset-now');
     if (rstNow) rstNow.checked = false;
+    if (usedEl) {
+      usedEl.placeholder = (quota && quota.enabled)
+        ? `当前 ${fmtQuotaBytes(quota.used_bytes || 0)}，输入新值覆盖（如 61.01）`
+        : '留空保持当前值，填实际已用（如 61.01）';
+    }
     if (qBox && qTxt) {
       if (quota && quota.enabled) {
         qBox.hidden = false;
@@ -925,7 +965,7 @@ function fillTrafficCombo(prefix, cfg = null, quota = null) {
         qBox.classList.toggle('is-exhausted', !!quota.exhausted);
         const stPrefix = quota.exhausted ? '🛑 已耗尽并自动停测 · ' : (quota.warn_reached ? '🟠 即将耗尽 · ' : '当前周期已用 ');
         const nextTxt = quota.next_reset ? ` · 下次重置 ${quota.next_reset}` : ' · 一次性流量不自动重置';
-        qTxt.textContent = `${stPrefix}${ovFmtBytes(quota.used_bytes || 0)} / ${ovFmtBytes(quota.limit_bytes || 0)}（${Number(quota.usage_pct || 0).toFixed(1)}% · ${TRAFFIC_MODE_SHORT[quota.mode] || '总和'}）${nextTxt}`;
+        qTxt.textContent = `${stPrefix}${fmtQuotaBytes(quota.used_bytes || 0)} / ${fmtQuotaBytes(quota.limit_bytes || 0)}（${Number(quota.usage_pct || 0).toFixed(1)}% · ${TRAFFIC_MODE_SHORT[quota.mode] || '总和'}）${nextTxt}`;
       } else {
         qBox.hidden = true;
         qBox.classList.remove('is-warn', 'is-exhausted');
@@ -1120,6 +1160,18 @@ for (const pfx of ['preset', 'edit']) {
   $(pfx + '-traffic-limit')?.addEventListener('input', () => syncTrafficComboState(pfx));
   $(pfx + '-traffic-unit')?.addEventListener('change', () => syncTrafficComboState(pfx));
   $(pfx + '-traffic-reset')?.addEventListener('change', () => syncTrafficComboState(pfx));
+}
+$('edit-traffic-used')?.addEventListener('input', () => {
+  if (text($('edit-traffic-used')?.value || '') && $('edit-traffic-reset-now')) {
+    $('edit-traffic-reset-now').checked = false;
+  }
+});
+$('edit-traffic-reset-now')?.addEventListener('change', e => {
+  if (e.target.checked && $('edit-traffic-used')) {
+    $('edit-traffic-used').value = '';
+  }
+});
+for (const pfx of ['preset', 'edit']) {
   getTestCheckboxes(pfx).forEach(box => box.addEventListener('change', () => {
     syncTestsComboState(pfx);
     if (pfx === 'preset') scheduleEnrollPresetSync();
@@ -2021,7 +2073,7 @@ function renderTrafficLedger() {
     if (qt?.enabled) {
       const qLine = make('div', undefined, 'ledger-node-sub');
       const qCls = qt.exhausted ? 'quota-tag is-exhausted' : (qt.warn_reached ? 'quota-tag is-warn' : 'quota-tag');
-      const qLbl = `${qt.exhausted ? '🛑 已停测 ' : ''}配额 ${ovFmtBytes(qt.used_bytes || 0)} / ${ovFmtBytes(qt.limit_bytes || 0)} (${Number(qt.usage_pct || 0).toFixed(0)}%)`;
+      const qLbl = `${qt.exhausted ? '🛑 已停测 ' : ''}配额 ${fmtQuotaBytes(qt.used_bytes || 0)} / ${fmtQuotaBytes(qt.limit_bytes || 0)} (${Number(qt.usage_pct || 0).toFixed(0)}%)`;
       qLine.append(make('span', qLbl, qCls));
       btn.append(qLine);
     }
@@ -2051,7 +2103,7 @@ function renderTrafficLedger() {
     const dTot = (Number(ts.today_rx_bytes) || 0) + (Number(ts.today_tx_bytes) || 0);
     const qt = selNode.traffic_quota;
     if (titleEl) titleEl.textContent = `${selNode.name} · 每日流量明细`;
-    const qtDesc = qt?.enabled ? ` · 本周期配额 ${ovFmtBytes(qt.used_bytes || 0)} / ${ovFmtBytes(qt.limit_bytes || 0)} (${Number(qt.usage_pct || 0).toFixed(1)}%${qt.exhausted ? ' · 已停测' : ''})` : '';
+    const qtDesc = qt?.enabled ? ` · 本周期配额 ${fmtQuotaBytes(qt.used_bytes || 0)} / ${fmtQuotaBytes(qt.limit_bytes || 0)} (${Number(qt.usage_pct || 0).toFixed(1)}%${qt.exhausted ? ' · 已停测' : ''})` : '';
     if (metaEl) metaEl.textContent = `今日 ${ovFmtBytes(dTot)} · 永久总量 ${ovFmtBytes(ar + at)}（↓ ${ovFmtBytes(ar)} / ↑ ${ovFmtBytes(at)}）${qtDesc}`;
     if (extraTh) extraTh.textContent = '当日峰值速率';
     if (btnHist) {
@@ -3507,7 +3559,8 @@ function formatEnrollPresetSummary(p) {
   }
   if (p.auto_publish === false) parts.push('接入后手动发布');
   if (p.traffic_config && Number(p.traffic_config.limit_bytes) > 0) {
-    parts.push(`限流 ${ovFmtBytes(p.traffic_config.limit_bytes)}（${TRAFFIC_MODE_SHORT[p.traffic_config.mode] || '总和'}）`);
+    const usedPart = Number(p.traffic_config.set_used_bytes) > 0 ? ` · 已用 ${fmtQuotaBytes(Number(p.traffic_config.set_used_bytes))}` : '';
+    parts.push(`限流 ${fmtQuotaBytes(p.traffic_config.limit_bytes)}（${TRAFFIC_MODE_SHORT[p.traffic_config.mode] || '总和'}${usedPart}）`);
   }
   if (p.tests_config && typeof p.tests_config === 'object') {
     const enCnt = ALL_TEST_KEYS.filter(k => p.tests_config[k] !== false).length;

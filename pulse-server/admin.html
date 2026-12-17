@@ -1087,6 +1087,14 @@
                 <option value="95">达 95% 提醒</option>
               </select>
             </div>
+            <div class="traffic-used-row is-disabled" id="edit-traffic-used-wrap">
+              <span class="traffic-used-label">校准本周期已用</span>
+              <input id="edit-traffic-used" type="text" inputmode="decimal" maxlength="16" placeholder="留空保持当前值，填实际已用（如 61.01）" autocomplete="off" aria-label="校准本周期已用流量数值" disabled>
+              <select id="edit-traffic-used-unit" aria-label="已用流量单位" disabled>
+                <option value="GB">GB</option>
+                <option value="TB">TB</option>
+              </select>
+            </div>
             <div id="edit-traffic-quota-box" class="traffic-quota-box" hidden>
               <div id="edit-traffic-quota-text" class="traffic-quota-text"></div>
               <label class="enroll-check"><input id="edit-traffic-reset-now" type="checkbox"><span>保存时将本周期已用流量清零（不影响总流量账本，立即解除停测保护）</span></label>
@@ -1437,6 +1445,14 @@
                   <option value="85" selected>达 85% 提醒</option>
                   <option value="90">达 90% 提醒</option>
                   <option value="95">达 95% 提醒</option>
+                </select>
+              </div>
+              <div class="traffic-used-row is-disabled" id="preset-traffic-used-wrap">
+                <span class="traffic-used-label">本周期已用流量</span>
+                <input id="preset-traffic-used" type="text" inputmode="decimal" maxlength="16" placeholder="可选，接入前已用（如 61.01）" autocomplete="off" aria-label="初始本周期已用流量数值" disabled>
+                <select id="preset-traffic-used-unit" aria-label="初始已用流量单位" disabled>
+                  <option value="GB">GB</option>
+                  <option value="TB">TB</option>
                 </select>
               </div>
               <small id="preset-traffic-hint" class="field-hint">快用完自动提醒，彻底用完（100%）自动停止一切耗流测试，仅保持在线。</small>

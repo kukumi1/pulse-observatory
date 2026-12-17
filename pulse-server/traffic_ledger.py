@@ -225,11 +225,11 @@ def parse_traffic_config(raw: str | dict | None) -> dict[str, int | str]:
 def validate_traffic_config(
     raw: object,
     existing: dict[str, int | str] | None = None,
-) -> tuple[dict[str, int | str], bool]:
-    """Validate incoming admin traffic_config payload; returns (cleaned_config, reset_cycle_now)."""
+) -> tuple[dict[str, int | str], int | None]:
+    """Validate incoming admin traffic_config payload; returns (cleaned_config, target_used_bytes)."""
     base = parse_traffic_config(existing) if existing else dict(DEFAULT_TRAFFIC_CONFIG)
     if raw is None:
-        return base, False
+        return base, None
     if not isinstance(raw, dict):
         raise ValueError('traffic_config 格式错误')
 
@@ -273,14 +273,36 @@ def validate_traffic_config(
             raise ValueError('流量校准值格式无效')
         offset_bytes = ob
 
+    target_used_bytes: int | None = None
+    if 'set_used_bytes' in raw and raw['set_used_bytes'] is not None:
+        su_raw = raw['set_used_bytes']
+        if type(su_raw) not in (int, float) or isinstance(su_raw, bool) or not math.isfinite(su_raw):
+            raise ValueError('本周期已用流量格式错误')
+        su_val = int(round(float(su_raw)))
+        if not 0 <= su_val <= 10**18:
+            raise ValueError('本周期已用流量超出有效范围（需为非负数）')
+        target_used_bytes = su_val
+    elif 'set_used_gb' in raw and raw['set_used_gb'] is not None:
+        sug_raw = raw['set_used_gb']
+        if type(sug_raw) not in (int, float) or isinstance(sug_raw, bool) or not math.isfinite(sug_raw):
+            raise ValueError('本周期已用流量（GB）格式错误')
+        su_val = int(round(float(sug_raw) * (1024**3)))
+        if not 0 <= su_val <= 10**18:
+            raise ValueError('本周期已用流量（GB）超出有效范围（需为非负数）')
+        target_used_bytes = su_val
+
     reset_now = raw.get('reset_cycle_now', False)
     if type(reset_now) is not bool:
         raise ValueError('reset_cycle_now 须为布尔值')
+    if reset_now and target_used_bytes is None:
+        target_used_bytes = 0
 
-    if lim == 0 and not reset_now and 'offset_bytes' not in raw:
+    if lim == 0 and target_used_bytes is None and 'offset_bytes' not in raw:
         offset_bytes = 0
         offset_cycle = ''
         cycle_reset_at = 0
+    if lim == 0:
+        target_used_bytes = None
 
     return (
         {
@@ -293,7 +315,7 @@ def validate_traffic_config(
             'offset_cycle': offset_cycle,
             'cycle_reset_at': cycle_reset_at,
         },
-        reset_now,
+        target_used_bytes,
     )
 
 
@@ -537,6 +559,45 @@ def calc_billed_bytes(rx_bytes: int, tx_bytes: int, mode: str) -> int:
     return rx + tx
 
 
+def apply_cycle_used_target(
+    c: sqlite3.Connection | None,
+    node_id: int | None,
+    cfg: dict[str, int | str],
+    expires_at: str | None,
+    target_used_bytes: int = 0,
+    now_ts: int | None = None,
+) -> dict[str, int | str]:
+    """Calibrate current cycle billed usage to target_used_bytes via cycle-scoped offset_bytes."""
+    ts = int(time.time()) if now_ts is None else int(now_ts)
+    today_bj = dt.datetime.fromtimestamp(ts, tz=BEIJING_TZ).date()
+    c_start, _, _ = compute_billing_cycle_window(cfg, expires_at, today_bj)
+    cycle_key = c_start or 'never'
+    raw_rx = 0
+    raw_tx = 0
+    if c is not None and node_id is not None:
+        if c_start:
+            row = c.execute(
+                'SELECT COALESCE(SUM(rx_bytes),0), COALESCE(SUM(tx_bytes),0) '
+                'FROM node_traffic_daily WHERE node_id=? AND day_date>=?',
+                (node_id, c_start),
+            ).fetchone()
+        else:
+            row = c.execute(
+                'SELECT COALESCE(SUM(rx_bytes),0), COALESCE(SUM(tx_bytes),0) '
+                'FROM node_traffic_daily WHERE node_id=?',
+                (node_id,),
+            ).fetchone()
+        raw_rx = int(row[0] or 0) if row else 0
+        raw_tx = int(row[1] or 0) if row else 0
+    raw_billed = calc_billed_bytes(raw_rx, raw_tx, str(cfg.get('mode') or 'sum'))
+    target = max(0, int(target_used_bytes))
+    updated = dict(cfg)
+    updated['offset_bytes'] = target - raw_billed
+    updated['offset_cycle'] = cycle_key
+    updated['cycle_reset_at'] = ts
+    return updated
+
+
 def apply_cycle_reset_offset(
     c: sqlite3.Connection,
     node_id: int,
@@ -545,31 +606,7 @@ def apply_cycle_reset_offset(
     now_ts: int | None = None,
 ) -> dict[str, int | str]:
     """Snapshot current cycle raw usage as a negative offset so cycle usage becomes 0 immediately."""
-    ts = int(time.time()) if now_ts is None else int(now_ts)
-    today_bj = dt.datetime.fromtimestamp(ts, tz=BEIJING_TZ).date()
-    c_start, _, _ = compute_billing_cycle_window(cfg, expires_at, today_bj)
-    if c_start:
-        row = c.execute(
-            'SELECT COALESCE(SUM(rx_bytes),0), COALESCE(SUM(tx_bytes),0) '
-            'FROM node_traffic_daily WHERE node_id=? AND day_date>=?',
-            (node_id, c_start),
-        ).fetchone()
-        cycle_key = c_start
-    else:
-        row = c.execute(
-            'SELECT COALESCE(SUM(rx_bytes),0), COALESCE(SUM(tx_bytes),0) '
-            'FROM node_traffic_daily WHERE node_id=?',
-            (node_id,),
-        ).fetchone()
-        cycle_key = 'never'
-    raw_rx = int(row[0] or 0) if row else 0
-    raw_tx = int(row[1] or 0) if row else 0
-    raw_billed = calc_billed_bytes(raw_rx, raw_tx, str(cfg.get('mode') or 'sum'))
-    updated = dict(cfg)
-    updated['offset_bytes'] = -raw_billed
-    updated['offset_cycle'] = cycle_key
-    updated['cycle_reset_at'] = ts
-    return updated
+    return apply_cycle_used_target(c, node_id, cfg, expires_at, target_used_bytes=0, now_ts=now_ts)
 
 
 def evaluate_quotas_batch(
