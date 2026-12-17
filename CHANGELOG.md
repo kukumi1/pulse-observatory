@@ -2,6 +2,11 @@
 
 All notable changes to **Pulse Observatory (心率跳动)** are documented in this file.
 
+## [1.1.2] - 2026-12-18
+
+### Fixed
+- **Forwarding Route Landing Flags & Probe-Only Node Recognition**: Forwarding route cards and lane lists now automatically match landing target IPs/IPv6s against all Pulse probe nodes (including probe-only machines that have not enabled forwarding, displaying both their region flag and `落地目标 · <机器名>`), and automatically resolve & cache country flags for external non-panel landing IPs instead of falling back to a generic globe icon.
+
 ## [1.1.1] - 2026-12-17
 
 ### Added

@@ -1,5 +1,5 @@
 from __future__ import annotations
-import argparse, ast, calendar, datetime, hashlib, hmac, ipaddress, json, logging, math, os, re, secrets, shutil, sqlite3, sys, time, gzip
+import argparse, ast, calendar, datetime, hashlib, hmac, ipaddress, json, logging, math, os, re, secrets, shutil, socket, sqlite3, sys, time, urllib.request, gzip
 from http.cookies import SimpleCookie, CookieError
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, nullcontext
@@ -38,6 +38,79 @@ DEFAULT_SITE_BRANDING: dict[str, object] = {
     'deck_tag2': '网络探针',
     'deck_bubble': '仅供参考',
 }
+
+
+def _canonical_target_host(raw: object) -> str:
+    """Normalize an IPv4/IPv6 literal or DNS hostname without port/brackets."""
+    if not isinstance(raw, str):
+        return ''
+    s = raw.strip()
+    if s.startswith('[') and s.endswith(']'):
+        s = s[1:-1].strip()
+    s = s.rstrip('.').lower()
+    if not s or len(s) > 253 or any(ord(ch) <= 32 or ch in '/?#@' for ch in s):
+        return ''
+    try:
+        return ipaddress.ip_address(s).compressed
+    except ValueError:
+        return s
+
+
+def _resolve_global_target_ip(host_key: str) -> str:
+    """Resolve a normalized host/IP to a global public IP address, skipping private/reserved ranges."""
+    if not host_key:
+        return ''
+    try:
+        addr = ipaddress.ip_address(host_key)
+        return addr.compressed if addr.is_global else ''
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host_key, None, proto=socket.IPPROTO_TCP)
+    except OSError:
+        return ''
+    for info in infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            continue
+        try:
+            addr = ipaddress.ip_address(str(sockaddr[0]).split('%', 1)[0])
+        except ValueError:
+            continue
+        if addr.is_global:
+            return addr.compressed
+    return ''
+
+
+def _default_geo_country_lookup(ip_str: str) -> str:
+    """Lookup ISO-3166-1 alpha-2 country code for a global public IP with bounded timeouts."""
+    for url, kind in (
+        (f'https://api.country.is/{ip_str}', 'country_is'),
+        (f'https://stat.ripe.net/data/geoloc/data.json?resource={ip_str}', 'ripe'),
+    ):
+        req = urllib.request.Request(
+            url,
+            headers={'User-Agent': 'PulseObservatory/1.1', 'Accept': 'application/json'},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=2.5) as resp:
+                payload = json.loads(resp.read(65536).decode('utf-8', errors='replace'))
+        except Exception:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        if kind == 'country_is':
+            cc = str(payload.get('country') or '').strip().upper()
+            if re.fullmatch(r'[A-Z]{2}', cc):
+                return cc
+        else:
+            locs = (payload.get('data') or {}).get('located_resources') or []
+            for res in locs:
+                for loc in ((res.get('locations') or []) if isinstance(res, dict) else ()):
+                    cc = str((loc or {}).get('country') or '').strip().upper()
+                    if re.fullmatch(r'[A-Z]{2}', cc):
+                        return cc
+    return ''
 
 
 def load_site_branding(c: sqlite3.Connection) -> dict[str, object]:
@@ -827,11 +900,13 @@ class PulseServer(ThreadingHTTPServer):
     @property
     def admin_url(self):
         return self._admin_url or self.public_url
-    def __init__(self, address, db, admin=None, public_url='http://127.0.0.1:8080', *, fast_lane: bool | None = None, auto_seed_cn=None, admin_url=None, admin_username='admin', admin_password=None, telegram_api_base=TELEGRAM_API_BASE, flux_bridge: FluxBridgeClient | None = None):
+    def __init__(self, address, db, admin=None, public_url='http://127.0.0.1:8080', *, fast_lane: bool | None = None, auto_seed_cn=None, admin_url=None, admin_username='admin', admin_password=None, telegram_api_base=TELEGRAM_API_BASE, flux_bridge: FluxBridgeClient | None = None, geo_lookup_fn=None):
         self.db = str(db)
         self.flux_bridge = FluxBridgeClient() if flux_bridge is None else flux_bridge
         self.flux_tunnels = FluxTunnelTracker(self)
         self.flux_link_lock = Lock()
+        self.geo_lookup_fn = _default_geo_country_lookup if geo_lookup_fn is None else geo_lookup_fn
+        self.target_geo_cache: dict[str, tuple[str, float]] = {}
         high_memory = _high_memory_host()
         self._mmap_size = _sqlite_setting('PULSE_SQLITE_MMAP_MB', 2048 if high_memory else 0) * 1024**2
         self._cache_kb = _sqlite_setting('PULSE_SQLITE_CACHE_KB', 131072 if high_memory else 8000)
@@ -3700,6 +3775,123 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(200, {'ok': True, 'enabled': True, 'username': sso.get('username', ''),
                                 'expires_at': sso.get('expires_at')}, cookie)
 
+    def _resolve_admin_targets(self, body: object) -> None:
+        """Resolve landing target hosts against all Pulse nodes (including unlinked) and cached GeoIP."""
+        if not isinstance(body, dict) or not isinstance(body.get('hosts'), list):
+            raise Problem(400, 'hosts 须为数组')
+        raw_hosts = [h for h in body['hosts'][:64] if isinstance(h, str) and h.strip()]
+        if not raw_hosts:
+            return self.reply(200, {'ok': True, 'targets': {}})
+
+        local_map: dict[str, dict[str, object]] = {}
+        with self.server.connection() as c:
+            nrows = c.execute(
+                'SELECT id, name, location, group_name, geo_json, public_ipv4, public_ipv6 FROM nodes'
+            ).fetchall()
+            links = (
+                {int(r['flux_node_id']): int(r['pulse_node_id'])
+                 for r in c.execute('SELECT pulse_node_id, flux_node_id FROM flux_node_links').fetchall()}
+                if self.pulse.flux_bridge.enabled else {}
+            )
+
+        by_nid: dict[int, dict[str, object]] = {}
+        for r in nrows:
+            cc = ''
+            if r['geo_json']:
+                try:
+                    cc = str((json.loads(r['geo_json']) or {}).get('country_code') or '').strip().upper()
+                except (ValueError, TypeError):
+                    cc = ''
+            if not re.fullmatch(r'[A-Z]{2}', cc):
+                for txt_cand in (r['location'] or '', r['name'] or ''):
+                    m = re.search(r'(?<![A-Za-z])(HK|TW|JP|SG|US|KR|DE|GB|FR|NL|CN|MO|AU|CA|ES|AT)(?![A-Za-z])', str(txt_cand).upper())
+                    if m:
+                        cc = m.group(1)
+                        break
+                    else:
+                        cc = ''
+            meta: dict[str, object] = {'country_code': cc, 'node_id': int(r['id']), 'node_name': str(r['name'] or '')}
+            by_nid[int(r['id'])] = meta
+            for addr_val in (r['public_ipv4'], r['public_ipv6']):
+                k = _canonical_target_host(addr_val)
+                if k and k not in local_map:
+                    local_map[k] = meta
+
+        if links and self.pulse.flux_bridge.enabled:
+            try:
+                fnodes = self.pulse.flux_bridge.list_nodes()
+            except FluxBridgeError:
+                fnodes = []
+            for fn in fnodes:
+                fid = fn.get('id')
+                p_nid = links.get(int(fid)) if isinstance(fid, int) else None
+                meta_hit = by_nid.get(p_nid) if p_nid is not None else None
+                if not meta_hit:
+                    continue
+                for fk in ('host', 'ipv6_entry', 'ipv6_address'):
+                    k = _canonical_target_host(fn.get(fk))
+                    if k and k not in local_map:
+                        local_map[k] = meta_hit
+
+        now = time.time()
+        out: dict[str, dict[str, object]] = {}
+        to_lookup: list[str] = []
+        req_pairs: list[tuple[str, str]] = []
+        for rh in raw_hosts:
+            orig_k = rh.strip().lower()
+            canon_k = _canonical_target_host(rh)
+            if not canon_k:
+                continue
+            req_pairs.append((orig_k, canon_k))
+            if canon_k in local_map:
+                out[orig_k] = local_map[canon_k]
+                out[canon_k] = local_map[canon_k]
+                continue
+            with self.pulse.live_lock:
+                cached = self.pulse.target_geo_cache.get(canon_k)
+            if cached is not None:
+                c_cc, c_at = cached
+                ttl = 7 * 86400.0 if c_cc else 600.0
+                if now - c_at < ttl:
+                    if c_cc:
+                        out[orig_k] = {'country_code': c_cc}
+                        out[canon_k] = {'country_code': c_cc}
+                    continue
+            if canon_k not in to_lookup:
+                to_lookup.append(canon_k)
+
+        if to_lookup:
+            def _lookup_host(ck: str) -> tuple[str, str]:
+                ip_s = _resolve_global_target_ip(ck)
+                if not ip_s:
+                    return ck, ''
+                try:
+                    res_cc = str(self.pulse.geo_lookup_fn(ip_s) or '').strip().upper()
+                except Exception:
+                    res_cc = ''
+                return ck, (res_cc if re.fullmatch(r'[A-Z]{2}', res_cc) else '')
+
+            with ThreadPoolExecutor(max_workers=min(4, len(to_lookup))) as pool:
+                fetched = list(pool.map(_lookup_host, to_lookup))
+
+            fetched_map: dict[str, str] = {}
+            with self.pulse.live_lock:
+                if len(self.pulse.target_geo_cache) > 1024:
+                    oldest = sorted(self.pulse.target_geo_cache.items(), key=lambda kv: kv[1][1])[:128]
+                    for ok, _ in oldest:
+                        self.pulse.target_geo_cache.pop(ok, None)
+                for ck, c_cc in fetched:
+                    self.pulse.target_geo_cache[ck] = (c_cc, now)
+                    fetched_map[ck] = c_cc
+
+            for orig_k, canon_k in req_pairs:
+                c_cc = fetched_map.get(canon_k, '')
+                if c_cc and orig_k not in out:
+                    out[orig_k] = {'country_code': c_cc}
+                    out[canon_k] = {'country_code': c_cc}
+
+        return self.reply(200, {'ok': True, 'targets': out})
+
     def _rotate_session(self, c: sqlite3.Connection, now: int, *, clear_all: bool = False) -> str:
         token = secret()
         ip = self.client_ip()
@@ -4781,6 +4973,8 @@ class Handler(BaseHTTPRequestHandler):
             self.admin_auth()
             if method == 'POST' and path == '/api/admin/flux/sso':
                 return self.flux_sso()
+            if method == 'POST' and path == '/api/admin/resolve-targets':
+                return self._resolve_admin_targets(self.body(16384))
             flux_action = re.fullmatch(r'/api/admin/nodes/([1-9]\d{0,14})/flux-(enroll|link|probe|repair)', path)
             if path.startswith('/api/admin/flux/') or (method == 'POST' and (
                     flux_action or path == '/api/admin/nodes/ssh-deploy')):

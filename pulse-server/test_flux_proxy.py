@@ -338,6 +338,75 @@ class SinglePortFluxProxyTests(unittest.TestCase):
         self.assertEqual(len(self.fwd.password_updates), 1)
         self.assertEqual(self.fwd.password_updates[0][1:], (self.admin_pw, new_pw))
 
+    def test_resolve_admin_targets_matches_unlinked_pulse_nodes_and_caches_external_geo(self) -> None:
+        lookup_calls: list[str] = []
+
+        def fake_geo(ip_str: str) -> str:
+            lookup_calls.append(ip_str)
+            return {'8.8.8.8': 'SG'}.get(ip_str, '')
+
+        self.pulse.geo_lookup_fn = fake_geo
+        with self.pulse.connection() as c:
+            c.execute(
+                "INSERT INTO nodes(id,name,provider,location,specs,price,published,public_ipv4,public_ipv6,geo_json) "
+                "VALUES (13,'DATA-TW','DATAWAVE','','','',1,'1.1.1.1','2001:4860:4860::8888','{\"country_code\":\"TW\"}')"
+            )
+
+        # Unauthenticated caller must receive 401
+        unauth = self._raw_http(
+            'POST',
+            '/api/admin/resolve-targets',
+            json.dumps({'hosts': ['1.1.1.1']}).encode(),
+            {'Content-Type': 'application/json', 'Origin': self.pulse.public_url},
+        )
+        unauth.read()
+        unauth._test_conn.close()  # type: ignore[attr-defined]
+        self.assertEqual(unauth.status, 401)
+
+        # Login as admin
+        origin = self.pulse.public_url
+        login_resp = self._raw_http(
+            'POST',
+            '/api/admin/session',
+            json.dumps({'username': 'admin', 'password': self.admin_pw}).encode(),
+            {'Content-Type': 'application/json', 'Origin': origin},
+        )
+        login_resp.read()
+        cookies = login_resp.msg.get_all('Set-Cookie') or []
+        login_resp._test_conn.close()  # type: ignore[attr-defined]
+        pulse_cookie = next(c.split(';', 1)[0] for c in cookies if c.startswith('pulse_admin='))
+
+        # Resolve unlinked Pulse node IPv4 + IPv6 (expanded form), external public IP, and private IP
+        res1 = self._raw_http(
+            'POST',
+            '/api/admin/resolve-targets',
+            json.dumps({'hosts': ['1.1.1.1', '[2001:4860:4860:0:0:0:0:8888]', '8.8.8.8', '10.0.0.5', '127.0.0.1']}).encode(),
+            {'Content-Type': 'application/json', 'Origin': origin, 'Cookie': pulse_cookie},
+        )
+        body1 = json.loads(res1.read().decode())
+        res1._test_conn.close()  # type: ignore[attr-defined]
+        self.assertEqual(res1.status, 200)
+        targets1 = body1['targets']
+        self.assertEqual(targets1['1.1.1.1']['country_code'], 'TW')
+        self.assertEqual(targets1['1.1.1.1']['node_name'], 'DATA-TW')
+        self.assertEqual(targets1['2001:4860:4860::8888']['node_name'], 'DATA-TW')
+        self.assertEqual(targets1['8.8.8.8']['country_code'], 'SG')
+        self.assertNotIn('10.0.0.5', targets1)
+        self.assertNotIn('127.0.0.1', targets1)
+        self.assertEqual(lookup_calls, ['8.8.8.8'])
+
+        # Second call hits memory cache without re-invoking external geo_lookup_fn
+        res2 = self._raw_http(
+            'POST',
+            '/api/admin/resolve-targets',
+            json.dumps({'hosts': ['8.8.8.8']}).encode(),
+            {'Content-Type': 'application/json', 'Origin': origin, 'Cookie': pulse_cookie},
+        )
+        body2 = json.loads(res2.read().decode())
+        res2._test_conn.close()  # type: ignore[attr-defined]
+        self.assertEqual(body2['targets']['8.8.8.8']['country_code'], 'SG')
+        self.assertEqual(lookup_calls, ['8.8.8.8'])
+
 
 if __name__ == '__main__':
     unittest.main()
