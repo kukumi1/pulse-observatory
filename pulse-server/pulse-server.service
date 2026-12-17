@@ -1,0 +1,28 @@
+[Unit]
+Description=Pulse node registry and heartbeat receiver
+After=network.target
+
+[Service]
+Type=simple
+User=pulse
+Group=pulse
+WorkingDirectory=/opt/pulse-server
+EnvironmentFile=/etc/pulse-server.env
+Environment=PULSE_DB=/var/lib/pulse-server/pulse.sqlite3
+Environment=PULSE_BIND=127.0.0.1
+Environment=PULSE_PORT=8080
+ExecStart=/usr/bin/python3 /opt/pulse-server/server.py
+StateDirectory=pulse-server
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+MemoryHigh=512M
+MemoryMax=680M
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

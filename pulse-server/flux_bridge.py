@@ -1,0 +1,339 @@
+"""Private Pulse ↔ FluxLite bridge. No public serializers depend on this module."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import sqlite3
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import defaultdict
+from http.client import HTTPException
+
+
+class FluxBridgeError(Exception):
+    """A transport failure or an explicit rejection by the forwarding engine."""
+
+    def __init__(self, status: int, message: str, code: str = '') -> None:
+        """Keep the HTTP status and structured deletion reason for the caller."""
+        super().__init__(message)
+        self.status = status
+        self.message = message
+        self.code = code
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never forward signed requests to a redirect target."""
+
+    def redirect_request(self, req: urllib.request.Request, fp: object, code: int,
+                         msg: str, headers: object, newurl: str) -> None:
+        """Surface redirects as HTTP errors."""
+        return None
+
+
+class FluxBridgeClient:
+    """Sign the exact request bytes and URI consumed by internal_bridge.go."""
+
+    def __init__(self, base_url: str | None = None, secret: str | None = None,
+                 public_url: str | None = None) -> None:
+        """Allow explicit overrides, including an intentionally empty secret."""
+        self.base_url = (os.environ.get('PULSE_FLUX_BRIDGE_URL', 'http://127.0.0.1:7800')
+                         if base_url is None else base_url).rstrip('/')
+        self.secret = os.environ.get('PULSE_FLUX_BRIDGE_SECRET', '') if secret is None else secret
+        self.public_url = (os.environ.get('PULSE_FLUX_PUBLIC_URL', '')
+                           if public_url is None else public_url).rstrip('/')
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+        self._lock = threading.Lock()
+        self._cache: tuple[float, dict] | None = None
+
+    @property
+    def enabled(self) -> bool:
+        """Only a configured shared secret activates integration."""
+        return bool(self.secret.strip())
+
+    def _request_raw(self, method: str, path: str, payload: dict | None = None,
+                     *, timeout: float = 3.0) -> object:
+        """Send one signed request, translating failures into a stable error type."""
+        if not self.enabled:
+            raise FluxBridgeError(400, '转发引擎桥接未启用')
+        try:
+            body = (b'' if payload is None else
+                    json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+            req = urllib.request.Request(self.base_url + '/api/internal' + path,
+                                         data=body if payload is not None else None, method=method)
+            ts = str(int(time.time()))
+            body_hash = hashlib.sha256(body).hexdigest()
+            canonical = f'{ts}\n{method.upper()}\n{req.selector}\n{body_hash}'.encode('utf-8')
+            sig = hmac.new(self.secret.encode('utf-8'), canonical, hashlib.sha256).hexdigest()
+            req.add_header('X-Pulse-Bridge-Ts', ts)
+            req.add_header('X-Pulse-Bridge-Sig', sig)
+            if payload is not None:
+                req.add_header('Content-Type', 'application/json')
+            try:
+                with self._opener.open(req, timeout=timeout) as response:
+                    return json.load(response)
+            except urllib.error.HTTPError as exc:
+                with exc:
+                    try:
+                        error = json.load(exc)
+                    except ValueError:
+                        error = {}
+                if not isinstance(error, dict):
+                    error = {}
+                raise FluxBridgeError(exc.code, str(error.get('error') or exc.reason),
+                                      str(error.get('code') or '')) from exc
+        except (OSError, HTTPException, ValueError, RecursionError) as exc:
+            raise FluxBridgeError(502, f'转发引擎暂不可用：{exc}') from exc
+
+    def _request(self, method: str, path: str, payload: dict | None = None,
+                 *, timeout: float = 3.0) -> dict:
+        """Enforce the object contract for all endpoints except the audit stream."""
+        result = self._request_raw(method, path, payload, timeout=timeout)
+        if not isinstance(result, dict):
+            raise FluxBridgeError(502, '转发引擎响应格式错误')
+        return result
+
+    def issue_sso(self) -> dict:
+        """Issue a panel session without changing console authentication."""
+        return self._request('POST', '/sso/issue')
+
+    def revoke_sso(self, token: str) -> None:
+        """Revoke the panel session presented by the browser."""
+        self._request('POST', '/sso/revoke', {'token': token})
+
+    def list_nodes(self, force_refresh: bool = False) -> dict:
+        """Cache valid snapshots for two seconds. Never prune links on a failed fetch."""
+        with self._lock:
+            if not force_refresh and self._cache and time.monotonic() < self._cache[0]:
+                return self._cache[1]
+            try:
+                data = self._request('GET', '/nodes')
+                nodes = data.get('nodes')
+                if not isinstance(nodes, list) or any(
+                    not isinstance(n, dict) or type(n.get('id')) is not int or n['id'] <= 0
+                    or not isinstance(n.get('name'), str) for n in nodes
+                ):
+                    raise FluxBridgeError(502, '转发引擎机器列表格式错误')
+                result = {'online': True, 'nodes': nodes,
+                          'public_url': self.public_url or data.get('public_url', '')}
+            except FluxBridgeError as exc:
+                self._cache = None
+                return {'online': False, 'public_url': self.public_url, 'nodes': [], 'error': str(exc)}
+            self._cache = (time.monotonic() + 2.0, result)
+            return result
+
+    def invalidate_cache(self) -> None:
+        """Discard any snapshot taken before a mutation."""
+        with self._lock:
+            self._cache = None
+
+    def _mutate(self, method: str, path: str, payload: dict | None = None,
+                *, timeout: float = 3.0) -> dict:
+        """Invalidate the list even when a mutation's acknowledgement is lost."""
+        try:
+            return self._request(method, path, payload, timeout=timeout)
+        finally:
+            self.invalidate_cache()
+
+    def _with_origin(self, payload: dict) -> dict:
+        return {'base_url': self.public_url, **payload} if self.public_url else payload
+
+    def create_enroll_ticket(self, payload: dict) -> dict:
+        """Issue a one-time command with the operator-configured external origin."""
+        return self._mutate('POST', '/enroll/ticket', self._with_origin(payload), timeout=5.0)
+
+    def create_auto_enroll_ticket(self, payload: dict) -> dict:
+        return self.create_enroll_ticket({'auto_detect': True, **payload})
+
+    def update_enroll_ticket(self, flux_token: str, payload: dict) -> dict:
+        path = '/enroll/ticket/' + urllib.parse.quote(flux_token, safe='')
+        return self._mutate('PUT', path, self._with_origin(payload), timeout=5.0)
+
+    def get_enroll_ticket(self, flux_token: str) -> dict:
+        path = '/enroll/ticket/' + urllib.parse.quote(flux_token, safe='')
+        return self._request('GET', path, timeout=3.0)
+
+    def create_node_ssh(self, payload: dict) -> dict:
+        return self._mutate('POST', '/nodes', self._with_origin(payload), timeout=110.0)
+
+    def update_node(self, flux_node_id: int, payload: dict) -> dict:
+        return self._mutate('PUT', f'/nodes/{flux_node_id}', payload, timeout=10.0)
+
+    def probe_node(self, flux_node_id: int) -> dict:
+        return self._mutate('POST', f'/nodes/{flux_node_id}/probe', timeout=45.0)
+
+    def install_realm(self, flux_node_id: int) -> dict:
+        return self._mutate('POST', f'/nodes/{flux_node_id}/install-realm', timeout=45.0)
+
+    def get_alerts(self) -> dict:
+        return self._request('GET', '/alerts')
+
+    def save_alerts(self, settings: dict) -> dict:
+        return self._mutate('PUT', '/alerts', settings)
+
+    def test_alert(self) -> dict:
+        return self._mutate('POST', '/alerts/test', timeout=15.0)
+
+    def sync_telegram(self, bot_token: str, chat_id: int) -> dict:
+        return self._mutate('POST', '/alerts/sync-telegram',
+                            {'bot_token': bot_token, 'chat_id': chat_id}, timeout=15.0)
+
+    def list_audit(self, limit: int = 200) -> list[dict]:
+        result = self._request_raw('GET', f'/audit?limit={int(limit)}')
+        if not isinstance(result, list) or any(not isinstance(row, dict) for row in result):
+            raise FluxBridgeError(502, '转发引擎审计日志格式错误')
+        return result
+
+    def create_reenroll_ticket(self, flux_node_id: int) -> dict:
+        """Issue a replacement command for an existing machine."""
+        return self._mutate('POST', f'/nodes/{flux_node_id}/reenroll', timeout=5.0)
+
+    def install_agent(self, flux_node_id: int) -> dict:
+        """Request the forwarding audit agent from FluxLite."""
+        return self._mutate('POST', f'/nodes/{flux_node_id}/install-agent', timeout=25.0)
+
+    def rename_node(self, flux_node_id: int, name: str) -> dict:
+        """Synchronize a linked machine's display name."""
+        return self._mutate('POST', f'/nodes/{flux_node_id}/rename', {'name': name})
+
+    def reorder_nodes(self, flux_ids: list[int]) -> dict:
+        """Let FluxLite append any unlinked machines in their existing order."""
+        return self._mutate('PUT', '/nodes/order', {'ids': flux_ids})
+
+    def delete_node(self, flux_node_id: int, *, force: bool = False,
+                    auto_force_unreachable: bool = True) -> dict:
+        """Include both deletion flags in the signed request URI."""
+        query = f'force={int(force)}&auto_force_unreachable={int(auto_force_unreachable)}'
+        return self._mutate('DELETE', f'/nodes/{flux_node_id}?{query}', timeout=25.0)
+
+
+FLUX_LINK_SCHEMA = """
+CREATE TABLE IF NOT EXISTS flux_node_links (
+    pulse_node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+    flux_node_id INTEGER NOT NULL UNIQUE,
+    sync_name INTEGER NOT NULL DEFAULT 1,
+    linked_at INTEGER NOT NULL
+)
+"""
+
+
+def ensure_flux_bridge_schema(conn: sqlite3.Connection) -> None:
+    """Keep manual unlinks from being undone by the next automatic refresh."""
+    conn.execute(FLUX_LINK_SCHEMA)
+    conn.execute('''CREATE TABLE IF NOT EXISTS flux_manual_unlinks (
+        pulse_node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+        flux_node_id INTEGER NOT NULL
+    )''')
+    conn.execute('''CREATE TABLE IF NOT EXISTS flux_pending_tickets (
+        ticket_key TEXT PRIMARY KEY,
+        flux_token TEXT NOT NULL,
+        pulse_node_id INTEGER REFERENCES nodes(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL
+    )''')
+    # The SSH response and the probe callback may arrive in either order.
+    conn.execute('''CREATE TABLE IF NOT EXISTS flux_ssh_deployments (
+        ticket_key TEXT PRIMARY KEY,
+        pulse_node_id INTEGER UNIQUE REFERENCES nodes(id) ON DELETE CASCADE,
+        flux_node_id INTEGER UNIQUE,
+        created_at INTEGER NOT NULL
+    )''')
+
+
+def _addresses(node: dict) -> set[str]:
+    """Normalize literal addresses only, without DNS or fuzzy host matching."""
+    values = [node.get(k) for k in ('public_ipv4', 'public_ipv6', 'host', 'ipv6_address', 'ipv6_entry')]
+    if node.get('geo_json'):
+        try:
+            geo = json.loads(node['geo_json'])
+        except (ValueError, TypeError):
+            geo = None
+        if isinstance(geo, dict):
+            values.append(geo.get('ip'))
+    ips = set()
+    for value in values:
+        if isinstance(value, str) and value:
+            try:
+                ips.add(str(ipaddress.ip_address(value.strip())))
+            except ValueError:
+                continue
+    return ips
+
+
+def _unique_keys(nodes: dict[int, dict], by_ip: bool) -> dict[str, int]:
+    """Index values that identify exactly one currently unlinked node."""
+    owners: dict[str, list[int]] = defaultdict(list)
+    for node_id, node in nodes.items():
+        keys = _addresses(node) if by_ip else {node['name'].strip().lower()}
+        for key in keys:
+            if key:
+                owners[key].append(node_id)
+    return {key: ids[0] for key, ids in owners.items() if len(ids) == 1}
+
+
+def reconcile_flux_links(conn: sqlite3.Connection, flux_nodes: list[dict], *,
+                         explicit_pairs: list[tuple[int, int]] | None = None,
+                         online: bool = True) -> dict[int, int]:
+    """Reconcile one authoritative snapshot inside the caller's transaction."""
+    links = dict(conn.execute('SELECT pulse_node_id, flux_node_id FROM flux_node_links'))
+    if not online:
+        return links
+    fields = ('id', 'name', 'public_ipv4', 'public_ipv6', 'geo_json')
+    pulse = {row[0]: dict(zip(fields, row)) for row in conn.execute(
+        'SELECT id, name, public_ipv4, public_ipv6, geo_json FROM nodes')}
+    flux = {node['id']: node for node in flux_nodes}
+    pairs = explicit_pairs or []
+    if any(pid not in pulse or fid not in flux for pid, fid in pairs):
+        raise ValueError('指定的探针或转发机器不存在')
+    if len(dict(pairs)) != len(pairs) or len({fid for _, fid in pairs}) != len(pairs):
+        raise ValueError('每台机器只能绑定一次')
+    for pid, fid in links.items():
+        if pid not in pulse or fid not in flux:
+            conn.execute('DELETE FROM flux_node_links WHERE pulse_node_id=?', (pid,))
+    now = int(time.time())
+    for pid, fid in pairs:
+        conn.execute('DELETE FROM flux_pending_tickets WHERE pulse_node_id=?', (pid,))
+        conn.execute('DELETE FROM flux_manual_unlinks WHERE pulse_node_id=?', (pid,))
+        conn.execute('INSERT OR REPLACE INTO flux_node_links(pulse_node_id,flux_node_id,linked_at) '
+                     'VALUES (?,?,?)', (pid, fid, now))
+    links = dict(conn.execute('SELECT pulse_node_id, flux_node_id FROM flux_node_links'))
+    for pid, fid in links.items():
+        pulse.pop(pid)
+        flux.pop(fid)
+    # Do not bind a waiting machine to an unrelated peer behind the same NAT.
+    for (pid,) in conn.execute('SELECT pulse_node_id FROM flux_pending_tickets '
+                               'UNION ALL SELECT pulse_node_id FROM flux_ssh_deployments'):
+        pulse.pop(pid, None)
+    for (fid,) in conn.execute('SELECT flux_node_id FROM flux_ssh_deployments'):
+        flux.pop(fid, None)
+    excluded = dict(conn.execute('SELECT pulse_node_id,flux_node_id FROM flux_manual_unlinks'))
+    for by_ip in (True, False):
+        left, right = _unique_keys(pulse, by_ip), _unique_keys(flux, by_ip)
+        # Two different unique IPs can still point to conflicting dual-stack machines.
+        candidates: dict[int, set[int]] = defaultdict(set)
+        reverse: dict[int, set[int]] = defaultdict(set)
+        for key in left.keys() & right.keys():
+            pid, fid = left[key], right[key]
+            candidates[pid].add(fid)
+            reverse[fid].add(pid)
+        for pid, ids in candidates.items():
+            if len(ids) != 1:
+                continue
+            fid = next(iter(ids))
+            if len(reverse[fid]) != 1 or excluded.get(pid) == fid:
+                continue
+            conn.execute('INSERT INTO flux_node_links(pulse_node_id,flux_node_id,linked_at) '
+                         'VALUES (?,?,?)', (pid, fid, now))
+            links[pid] = fid
+            pulse.pop(pid)
+            flux.pop(fid)
+    return links
+
+
+def build_unified_install_command(flux_cmd: str, pulse_cmd: str) -> str:
+    """Start Pulse only after the forwarding installer reports success."""
+    return f'{flux_cmd.strip()} && {pulse_cmd.strip()}'

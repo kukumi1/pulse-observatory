@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN" data-province-map="/assets/province-map.js">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>心率跳动 · VPS 网络观测</title>
+  <link rel="icon" type="image/x-icon" href="/favicon.ico?v=heart1" sizes="16x16 32x32 48x48">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=heart1" sizes="any">
+  <script src="/assets/theme.js"></script>
+  <link rel="stylesheet" href="/assets/app.css">
+  <link rel="stylesheet" href="/assets/list-upgrade.css">
+  <link rel="stylesheet" href="/assets/live.css">
+  <link rel="stylesheet" href="/assets/live-monitor.css">
+  <link rel="stylesheet" href="/assets/live-compare.css">
+  <script src="/assets/flag-assets.js" defer></script>
+  <script src="/assets/world-land.js" defer></script>
+  <script src="/assets/live-observations.js" defer></script>
+  <script src="/assets/live-monitor.js" defer></script>
+  <script src="/assets/live-compare.js" defer></script>
+  <script src="/assets/live.js" defer></script>
+</head>
+<body>
+  <header class="topbar"><div class="topin">
+    <a class="logo" href="#probe">
+      <svg class="logo-heart" aria-hidden="true" width="30" height="30" viewBox="0 0 64 64">
+        <defs>
+          <linearGradient id="heart-ruby" x1="12" y1="5" x2="48" y2="56" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#FF4D6D"/>
+            <stop offset=".38" stop-color="#FF2E55"/>
+            <stop offset=".75" stop-color="#E3093C"/>
+            <stop offset="1" stop-color="#C81038"/>
+          </linearGradient>
+          <linearGradient id="heart-gloss" x2="0" y2="1">
+            <stop stop-color="#FFFFFF" stop-opacity=".48"/>
+            <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        <path fill="url(#heart-ruby)" d="M32 13C21-3 2 5 2 21.5 2 37 19 51 29.5 59a4 4 0 0 0 5 0C45 51 62 37 62 21.5 62 5 43-3 32 13Z"/>
+        <path fill="#9B002B" fill-opacity=".26" d="M3 28c6 13 19 22 29 28 10-6 23-15 29-28-4 13-18 25-26.5 31a4 4 0 0 1-5 0C21 53 7 41 3 28Z"/>
+        <path fill="url(#heart-gloss)" d="M5 24C4 7 20 1 32 16 44 1 60 7 59 24Q32 33 5 24Z"/>
+        <path fill="none" stroke="#FFFFFF" stroke-opacity=".84" stroke-width="3" stroke-linecap="round" d="M10 19c.8-4 4-7 8-7.5"/>
+        <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+          <path stroke="#AE0733" stroke-width="7" d="M3.5 34h13l4.5-6 5 8 6-17 6 26 5-11h17.5"/>
+          <path stroke="#FFFFFF" stroke-width="4.5" d="M3.5 34h13l4.5-6 5 8 6-17 6 26 5-11h17.5"/>
+        </g>
+      </svg>
+      <span>心率跳动</span>
+    </a>
+    <nav class="nav live-nav" aria-label="主导航"><a href="#probe" data-live-nav="probe">探针</a><a href="#monitor" data-live-nav="monitor">监控</a><a href="#compare" data-live-nav="compare">对比</a><a href="#network" data-live-nav="network">组网</a></nav>
+    <div class="topright">
+      <div class="live-theme-switch" role="group" aria-label="切换外观主题">
+        <button type="button" class="live-theme-btn" data-live-theme="light" aria-pressed="false" title="浅色模式" aria-label="浅色模式"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></button>
+        <button type="button" class="live-theme-btn" data-live-theme="auto" aria-pressed="false" title="跟随系统" aria-label="跟随系统"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 3a9 9 0 0 1 0 18" fill="currentColor" stroke="none"/></svg></button>
+        <button type="button" class="live-theme-btn" data-live-theme="dark" aria-pressed="false" title="深色模式" aria-label="深色模式"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></button>
+      </div>
+    </div>
+  </div></header>
+  <main class="wrap live-wrap" id="live-app"><p class="muted" role="status">正在读取已发布机器…</p></main>
+  <footer class="live-footer wrap"><span>心率跳动 · 已发布机器</span><span>心跳状态与网络可达性是不同指标</span></footer>
+  <div id="live-status" class="sr-only" role="status" aria-live="polite"></div>
+  <noscript>启用 JavaScript 后即可读取节点和使用筛选。</noscript>
+</body>
+</html>

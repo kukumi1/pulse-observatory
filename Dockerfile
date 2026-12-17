@@ -1,0 +1,34 @@
+FROM --platform=$BUILDPLATFORM node:24-alpine AS frontend
+WORKDIR /src
+COPY pulse-server/frontend-live ./pulse-server/frontend-live
+RUN node pulse-server/frontend-live/build-release.cjs
+
+FROM caddy:2-alpine AS gateway
+COPY deploy/Caddyfile /etc/caddy/Caddyfile
+COPY --from=frontend /src/pulse-server/frontend-live/public /srv/pulse
+
+FROM python:3.13-slim AS app
+LABEL org.opencontainers.image.title="Pulse Observatory" \
+      org.opencontainers.image.description="Real-time VPS hardware, multi-carrier latency, and route observatory" \
+      org.opencontainers.image.source="https://github.com/kukumi1/pulse-observatory" \
+      org.opencontainers.image.licenses="Apache-2.0"
+WORKDIR /app
+RUN groupadd -g 10001 pulse \
+    && useradd -u 10001 -g pulse -M -s /usr/sbin/nologin pulse \
+    && install -d -o pulse -g pulse -m 0700 /data
+COPY --chmod=0644 pulse-server/*.py pulse-server/*.html pulse-server/*.js pulse-server/*.css \
+     pulse-server/favicon.svg pulse-server/favicon.ico pulse-server/pulse-agent.service \
+     pulse-server/install-agent.sh pulse-server/uninstall-agent.sh pulse-server/update-agent.sh ./
+RUN rm -f /app/test_*.py /app/test_*.cjs
+COPY --from=frontend --chmod=0644 /src/pulse-server/frontend-live/public /app/public
+ENV PULSE_BIND=0.0.0.0 \
+    PULSE_PORT=8080 \
+    PULSE_DB=/data/pulse.sqlite3 \
+    PULSE_SERVE_PUBLIC_DIR=/app/public \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+USER 10001:10001
+EXPOSE 8080
+HEALTHCHECK --interval=15s --timeout=5s --retries=4 \
+  CMD ["python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).close()"]
+CMD ["python3", "server.py"]

@@ -1,0 +1,39 @@
+name: 🐛 Bug 反馈 (Bug Report)
+description: 报告程序错误、界面异常或部署问题
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > ⚠️ **隐私提醒**：粘贴日志或截图前，请务必隐去你的真实服务器 IP、域名、密码与 Token！
+  - type: dropdown
+    id: deploy_mode
+    attributes:
+      label: 部署方式
+      options:
+        - 宿主机一键脚本 (install.sh)
+        - Docker / Docker Compose
+        - 源码手动运行
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本号与系统环境
+      placeholder: "例如：v1.0.0 / Debian 13 ARM64 / Chrome 136"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤与问题现象
+      placeholder: "1. 打开...
+2. 点击...
+3. 出现报错..."
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志（已脱敏）
+      render: shell

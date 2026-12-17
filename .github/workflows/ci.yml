@@ -1,0 +1,141 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Lint shell scripts & run agent uninstall test
+        run: |
+          sh -n install.sh
+          sh -n pulse-server/install-agent.sh
+          sh -n pulse-server/uninstall-agent.sh
+          sh -n pulse-server/update-agent.sh
+          bash deploy/test-uninstall.sh
+
+      - name: Privacy & secret leak guard
+        run: |
+          python3 - <<'PY'
+          import re, subprocess, sys
+          files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          bad_patterns = [
+              ("Private Key Header", re.compile(r"BEGIN [A-Z0-9 ]*PRIVATE KEY")),
+              ("Personal Domain", re.compile(r"kukumi" + r"\.bond|schao" + r"\.qzz\.io", re.I)),
+          ]
+          violations = []
+          for f in files:
+              if f.endswith((".png", ".ico", ".woff2", ".gz")):
+                  continue
+              with open(f, "r", encoding="utf-8", errors="ignore") as fp:
+                  txt = fp.read()
+              for label, rx in bad_patterns:
+                  if rx.search(txt):
+                      violations.append(f"{f}: matched {label}")
+          if violations:
+              print("Privacy guard failed:\n" + "\n".join(violations), file=sys.stderr)
+              sys.exit(1)
+          print(f"Privacy guard passed across {len(files)} tracked files.")
+          PY
+
+      - name: Run Python unit & flow test suites
+        run: |
+          python -B -m unittest discover -s pulse-server -p "test_*.py"
+          python pulse-server/test_flow.py
+
+      - name: Build release frontend & run headless browser E2E
+        run: |
+          find pulse-server -type f \( -name '*.js' -o -name '*.cjs' \) ! -path '*/public/*' -print0 | xargs -0 -n 1 node --check
+          node pulse-server/frontend-live/build-release.cjs
+          PULSE_TEST_BROWSER="$(command -v google-chrome)" node pulse-server/test_frontend.cjs
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Build pre-compiled Linux release archive
+        run: |
+          node pulse-server/frontend-live/build-release.cjs
+          mkdir -p dist-pkg/app dist-pkg/public
+          cp pulse-server/*.py pulse-server/*.html pulse-server/*.js pulse-server/*.css \
+             pulse-server/favicon.svg pulse-server/favicon.ico pulse-server/pulse-agent.service \
+             pulse-server/install-agent.sh pulse-server/uninstall-agent.sh pulse-server/update-agent.sh dist-pkg/app/
+          rm -f dist-pkg/app/test_*.py dist-pkg/app/test_*.cjs
+          cp -a pulse-server/frontend-live/public/. dist-pkg/public/
+          tar -C dist-pkg -czf pulse-observatory-linux.tar.gz app public
+          sha256sum pulse-observatory-linux.tar.gz install.sh > checksums.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            pulse-observatory-linux.tar.gz
+            install.sh
+            checksums.txt
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push multi-arch GHCR image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: app
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/pulse-observatory:latest
+            ghcr.io/${{ github.repository_owner }}/pulse-observatory:${{ github.ref_name }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.licenses=Apache-2.0
+
+      - name: Keep only the latest GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURRENT_TAG: ${{ github.ref_name }}
+        run: |
+          old_ids="$(gh api "repos/${{ github.repository }}/releases?per_page=100" \
+            --jq ".[] | select(.tag_name != \"${CURRENT_TAG}\") | .id")"
+          for id in $old_ids; do
+            echo "Pruning older GitHub Release id=${id}"
+            gh api -X DELETE "repos/${{ github.repository }}/releases/${id}"
+          done

@@ -1,0 +1,36 @@
+services:
+  pulse:
+    image: ghcr.io/kukumi1/pulse-observatory:latest
+    build:
+      context: .
+      target: app
+    container_name: pulse-observatory
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${PULSE_HOST_BIND:-127.0.0.1:18080}:8080"
+    environment:
+      PULSE_PUBLIC_URL: "${PULSE_PUBLIC_URL:-http://127.0.0.1:18080}"
+      PULSE_ADMIN_URL: "${PULSE_ADMIN_URL:-}"
+      PULSE_FLUX_BRIDGE_URL: "${PULSE_FLUX_BRIDGE_URL:-http://forwarder:7800}"
+      PULSE_FLUX_BRIDGE_SECRET: "${PULSE_FLUX_BRIDGE_SECRET:-}"
+      PULSE_FLUX_PUBLIC_URL: "${PULSE_FLUX_PUBLIC_URL:-}"
+    volumes:
+      - ./data:/data
+
+  # Optional: Enable built-in Realm / sing-box forwarding engine with:
+  #   docker compose --profile forwarder up -d
+  forwarder:
+    image: ghcr.io/kukumi1/fluxlite:latest
+    container_name: pulse-forwarder
+    profiles: ["forwarder"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      FLUXLITE_BRIDGE_SECRET: "${PULSE_FLUX_BRIDGE_SECRET:-}"
+      FLUXLITE_PUBLIC_URL: "${PULSE_FLUX_PUBLIC_URL:-}"
+    volumes:
+      - ./forwarder-config:/etc/fluxlite
+      - ./forwarder-data:/var/lib/fluxlite

@@ -1,0 +1,49 @@
+{$PULSE_DOMAIN} {
+    header Strict-Transport-Security "max-age=31536000"
+    encode zstd gzip
+    @oldLive path /live /live/
+    redir @oldLive / 308
+    @blockedAdmin path /admin /admin/* /admin.js /admin.css /api/admin /api/admin/*
+    handle @blockedAdmin {
+        respond 404
+    }
+    @frontendAssets path /assets/*
+    handle @frontendAssets {
+        header {
+            Cache-Control "public, max-age=31536000, immutable"
+            X-Content-Type-Options "nosniff"
+            Referrer-Policy "same-origin"
+            Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        }
+        root * /srv/pulse
+        file_server
+    }
+    @frontend path /
+    handle @frontend {
+        header {
+            Cache-Control "no-cache"
+            X-Content-Type-Options "nosniff"
+            Referrer-Policy "same-origin"
+            Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        }
+        root * /srv/pulse
+        file_server
+    }
+    handle {
+        reverse_proxy app:8080
+    }
+}
+
+{$PULSE_ADMIN_SITE} {
+    header Strict-Transport-Security "max-age=31536000"
+    encode zstd gzip
+    @adminRoot path /
+    rewrite @adminRoot /admin
+    @adminAllowed path /admin /admin.js /admin.css /favicon.svg /favicon.ico /api/admin/*
+    handle @adminAllowed {
+        reverse_proxy app:8080
+    }
+    handle {
+        respond 404
+    }
+}
