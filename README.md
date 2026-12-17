@@ -2,17 +2,17 @@
 
 # ❤️ 心率跳动 · Pulse Observatory
 
-**零外部运行时依赖 · 1 秒级实时脉冲 VPS 网络观测与可选转发一体化平台**
+**1 秒级实时脉冲 VPS 网络观测、多跳端口转发与节点订阅一体化平台**
 
-Python 标准库 + SQLite WAL 驱动，专注全球 VPS 硬件实时脉冲、分省三网 IPv4/IPv6 延迟、回程路由追踪、流量账本配额熔断与前后台物理隔离（可选一键启用内置转发子内核）。
+Python 标准库探针主核 + Go 转发子内核双擎驱动，单一机器底座一次接入，集 **全球探针实时大屏、分省三网双栈延迟、回程路由追踪、永久流量账本熔断、Realm 多跳转发、sing-box 节点管理、客户端订阅、流量审计与 Web SSH 终端** 于一体。
 
 [![Release](https://img.shields.io/github/v/release/kukumi1/pulse-observatory?style=flat-square&color=111827)](https://github.com/kukumi1/pulse-observatory/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/kukumi1/pulse-observatory/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/kukumi1/pulse-observatory/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/kukumi1/pulse-observatory?style=flat-square&color=2563eb)](LICENSE)
-[![Python](https://img.shields.io/badge/Python-3.11%2B%20Stdlib-3776ab?style=flat-square&logo=python&logoColor=white)](https://kukumi1.github.io/pulse-observatory/ARCHITECTURE)
+[![Python + Go](https://img.shields.io/badge/Engine-Python%20Stdlib%20%2B%20Go-3776ab?style=flat-square&logo=python&logoColor=white)](https://kukumi1.github.io/pulse-observatory/ARCHITECTURE)
 [![Docker](https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-0f7a5a?style=flat-square&logo=docker&logoColor=white)](https://github.com/kukumi1/pulse-observatory/pkgs/container/pulse-observatory)
 
-[📖 使用文档](https://kukumi1.github.io/pulse-observatory/) · [✨ 核心特性](#-核心特性) · [🧩 能力支持](#-能力与观测矩阵) · [🚀 快速部署](#-快速部署) · [📚 文档导航](#-文档导航) · [📦 下载发布](https://github.com/kukumi1/pulse-observatory/releases)
+[📖 使用文档](https://kukumi1.github.io/pulse-observatory/) · [✨ 核心特性](#-核心特性) · [🧩 全功能支持](#-全功能与协议支持) · [🚀 快速部署](#-快速部署) · [📚 文档导航](#-文档导航) · [🛡️ 设计边界](#️-设计边界) · [📦 下载发布](https://github.com/kukumi1/pulse-observatory/releases)
 
 </div>
 
@@ -20,101 +20,114 @@ Python 标准库 + SQLite WAL 驱动，专注全球 VPS 硬件实时脉冲、分
 
 ## ✨ 核心特性
 
-- **1 秒级 SSE 实时脉冲大屏**：实时推送全集群在线状态、上下行吞吐速率、CPU / Steal / iowait、内存与磁盘水位；提供 **探针目录（含 3D 交互地球仪与可自定义插画展牌）**、**Komari 高密度监控矩阵（详细/标准/迷你/列表 4 档密度）**、**多机同屏对比** 与 **跨区组网计算器** 四大视图，支持浅色 / 深色 / 跟随系统无缝切换。
-- **分省三网双栈与 5 秒级自定义延迟**：内置全国分省三网（电信 / 联通 / 移动）及国际多区域锚点，支持 IPv4 与 IPv6 独立切换与自动过滤纯 IPv4 节点；支持创建最快 **5 秒一次** 的 TCP / ICMP 自定义延迟任务并一键固定为单机概览页默认展示卡片。
-- **回程路由、测速、BGP、IP 质量与封锁检测**：自动追踪三网回程路由并识别 CN2 GIA / 9929 / CMIN2 / 163 / 4837 线路跳变与劣化告警；聚合 RIPEstat BGP 路径与 RPKI 状态、三网测速、IP 质量评级与 TCP/ICMP 端口封锁检测，所有测试项支持按单机独立开关。
-- **永久流量账本与配额熔断保护**：持久记录每台机器日度上下行流量，支持单向（仅出站）或双向计费周期统计；达到阈值自动发送告警并自动熔断高耗流测速任务，保护按量计费与小流量机器。
-- **零外部依赖 Agent 与严苛隐私隔离**：服务端与 `pulse-agent` 仅依赖 Python 标准库，兼容 `systemd` 与 Alpine `OpenRC`（128 MB NAT 容器流畅运行）；Agent 仅单向出站上报，**不开任何入站监听端口**；公开 API 严格剥离所有真实公网 IP、主机名与到期时间，原生支持**公开前台域名**与**管理后台域名**物理隔离。
-- **可选一键启用内置转发全能模式**：默认部署为纯粹轻量的探针平台（自动隐藏转发菜单）；安装时附加 `--with-forwarder` 即可联动内置转发子内核（[FluxLite](https://github.com/kukumi1/fluxlite)），在同一管理后台完成机器添加、端口池、Realm 多跳转发、sing-box 8 协议节点、客户端订阅、流量归属地审计与 Web SSH 终端管理。
+- **1 秒级 SSE 实时脉冲大屏（四大视图 + 9 维详情）**：基于内存 SSE 流与 Weak ETag 缓存实时推送在线状态、上下行吞吐速率、CPU / Steal / iowait、内存与磁盘水位；提供 **探针卡片（3D 地球仪 + 后台可定制插画展牌）**、**Komari 监控矩阵（详细/标准/迷你/列表 4 档密度 + 自定义/三网/智能三种脉冲）**、**多机同屏对比** 与 **跨区组网计算器** 四大公开视图；单机详情覆盖 **概览、规格、延迟、测速、国际、路由、BGP、IP 质量、性能** 9 个维度，支持顶部快捷下拉切机与深浅主题无缝切换。
+- **分省三网双栈、5s 自定义脉冲与深度网络诊断**：内置全国分省电信 / 联通 / 移动双栈锚点（支持全国轮询或单省聚焦最快 **5 秒** 刷新）及国际锚点，`v4` / `v6` 切换自动过滤纯 IPv4 机器；支持最快 **5 秒一次** 的 TCP / ICMP 自定义延迟任务并一键固定为单机概览默认卡片；自动追踪三网回程路由（识别 `CN2 GIA` / `9929` / `CMIN2` / `163` / `4837` / `CMI` 并在劣化跳变时告警），聚合三网测速、RIPEstat BGP & RPKI、IP 质量评级与 TCP/ICMP 端口封锁检测。
+- **单一机器底座：添加一次 = 探针 + 转发双能力**：默认内置转发子引擎，无需在两套系统重复录入机器。在后台「机器 → ＋ 新增机器」生成一条全能单行命令（或填写 SSH 密码/私钥免登远程直连部署，支持 ProxyJump 跳板机与 NAT 端口池预设），执行一次即完成 `pulse-agent` 探针上报、SSH 公钥授权、Realm 转发内核与审计 Agent 部署并确定性 `1:1` 绑定。
+- **Realm 多跳端口转发与漂移自愈**：支持 TCP / TCP+UDP 任意跳数串联中转、原生 `ipv6_only` 单栈入口与 NAT 服务商映射型 IPv6 入口；综合面板库、`ss` 监听与 `iptables` DNAT 占用三源端口池自动分配空闲端口；每条链路独立实例、从末跳往前 hash 比对幂等下发（改 A 不断 B），支持逐跳连通性探测、末跳 `tcpdump -U` 抓包真实验证、每 5 分钟配置漂移自愈与链路月度流量配额。
+- **sing-box 8 协议独立节点、5 格式订阅与实时流量审计**：支持 **SS2022、AnyTLS、VLESS Reality、VLESS TLS、Hysteria2、TUIC、Trojan、VMess**，每个节点以独立系统用户 `fluxlite-sb-<id>` 隔离运行，支持 30 天循环流量额度、到期停机、`tc` 上下行限速以及 `/etc/sing-box/conf.d/*.json` 外部节点无损扫描接管；支持生成 **Clash/Mihomo、Base64 (v2rayN)、Shadowrocket、Loon、Quantumult X** 五种客户端订阅（附 `Subscription-Userinfo` 用量头）；每 3 秒内存态审计 sing-box 与 xray（如 3x-ui）访问日志，并结合 `ip2region` 本地离线库汇总近 2 分钟在线客户端 IP 城市与运营商（不落库、不外发）。
+- **Web SSH 终端、永久流量账本熔断、Telegram 管理与双库无锁热备**：内置浏览器 Web SSH 终端（二次密码/TOTP 解锁保护 + 持久快捷命令库）；探针永久日度流量账本支持双向/仅出站/较大值计费并在超额时自动熔断高耗流测速；统一收纳探针告警、HMAC Webhook、转发通知（支持 Telegram 中文交互 Bot 与 `/telegram/` Mini App 内嵌面板）及 SQLite `VACUUM INTO` 探针+转发双库成对无锁在线热备；公开接口零真实 IP / 零到期时间暴露，原生支持公开前台与管理后台双域名物理隔离。
 
 ---
 
-## 🧩 能力与观测矩阵
+## 🧩 全功能与协议支持
 
-| 维度 | 支持范围 |
+| 功能域 | 支持范围与核心能力 |
 | --- | --- |
-| **公开观测视图** | 探针卡片（3D 地球仪 + 9 维单机详情） · Komari 监控视图（4 种密度） · 多机同屏对比 · 跨区组网计算器 |
-| **网络探测维度** | 分省三网延迟（IPv4 / IPv6） · 5s 级自定义 TCP/ICMP 脉冲 · 回程路由追踪 · 三网测速 · RIPEstat BGP · IP 质量 · 端口封锁检测 |
-| **流量与告警运维** | 永久日度流量账本 · 周期自动重置与配额熔断 · Telegram Bot / HMAC Webhook 告警 · SQLite `VACUUM INTO` 无锁在线热备 |
-| **可选转发联动** | `--with-forwarder` 一键激活：Realm 多跳转发 · sing-box 8 协议节点 · 5 格式客户端订阅 · 在线 IP 归属地审计 · Web SSH 终端 |
-| **系统与架构** | 控制端与 Agent 均为 Python 3 标准库 · Debian / Ubuntu / Rocky (`systemd`) · Alpine (`OpenRC`) · `amd64` / `arm64` · SQLite WAL |
+| **公开前台视图** | 探针卡片（3D 交互地球仪 + 可配置插画展牌） · Komari 监控矩阵（4 档密度 / 3 种脉冲） · 多机同屏对比（最多 5 台） · 跨区组网计算器 |
+| **单机 9 维详情** | 概览（默认延迟卡 + 实时资源） · 规格 · 延迟（24h / 7d / 30d） · 三网测速 · 国际延迟 · 回程路由追踪 · BGP / RPKI · IP 质量 · 性能基准 |
+| **探针配额与调度** | 永久日度流量账本（双向 / 仅出站 / 较大值） · 账单日重置与超额自动停测速 · 单机测试项独立开关 · 30 天预约探测队列 · Agent 批量 OTA 升级 |
+| **多跳转发引擎** | Realm 静态 musl 内核（TCP / TCP+UDP · 任意跳数 · 三源端口池 NAT 避让 · IPv6 单栈/映射入口 · 末跳抓包验证 · 5m 漂移自愈 · 链路月度限额） |
+| **代理节点协议** | sing-box 独立用户隔离：`SS2022` (`AES-128`/`AES-256`/`ChaCha20`) · `AnyTLS` · `VLESS Reality` · `VLESS TLS` · `Hysteria2` · `TUIC` · `Trojan` · `VMess` · 外部配置无损扫描接管 |
+| **订阅与流量审计** | 5 格式订阅（`Clash/Mihomo` · `v2rayN Base64` · `Shadowrocket` · `Loon` · `Quantumult X`） · 3s 内存连接审计（兼容 sing-box & xray/3x-ui） · 2m 在线 IP 本地 `ip2region` 归属地 |
+| **终端、告警与热备** | Web SSH 终端（二次密码/TOTP 解锁 + ProxyJump + 快捷命令） · Telegram 告警 & 中文管理 Bot / Mini App · HMAC Webhook · `VACUUM INTO` 双库成对无锁热备 |
+| **系统与隐私边界** | 公开站零真实公网 IP / 零 `expires_at` 序列化 · 双域名物理隔离（公开站硬拦 `/admin` 与 `/fl` 返回 `404`） · Debian / Ubuntu / Rocky (`systemd`) · Alpine (`OpenRC`) · `amd64` / `arm64` |
 
 ---
 
 ## 🚀 快速部署
 
-管理控制端零第三方 Python 包依赖、不在宿主机改动内核或防火墙规则，既可通过单行脚本部署为 `systemd` 服务，也可以零特权运行在普通 Docker 容器中。
+默认开箱即为 **「实时探针 + 转发与节点」全功能合一版**（单端口透明承载公开前台、统一管理后台、`/fl/*` 转发工作区、`/sub/*` 客户端订阅与 WebSocket Web 终端），既可一键部署为宿主机 `systemd` 服务，也可零特权运行在单个 Docker 容器中。
 
 ### 方式一：单行脚本一键部署（Linux `amd64` / `arm64`）
 
-自动校验 Release `SHA-256`、创建最小权限系统用户 `pulse` 并配置 `systemd` 开机自启守护进程：
+自动校验 Release `SHA-256`、创建最小权限系统用户 `pulse`、生成转发主密钥 `/etc/pulse-observatory/forwarder-master.key` 并启动双核守护服务：
 
 ```bash
-# 1. 默认本机监听 127.0.0.1:18080（适合已有 Nginx / Caddy / Cloudflare Tunnel 反代）
+# 1. 默认本机单端口 127.0.0.1:18080（全功能合一，适合已有 Nginx / 1Panel / 宝塔 / Cloudflare Tunnel 反代）
 curl -fsSL https://raw.githubusercontent.com/kukumi1/pulse-observatory/main/install.sh | sudo sh
 
-# 2. 单域名自动 HTTPS 模式（自动安装/配置 Caddy 申请证书，首页 / ，管理后台 /admin）
-curl -fsSL https://raw.githubusercontent.com/kukumi1/pulse-observatory/main/install.sh | sudo sh -s -- --domain pulse.example.com
+# 2. 单域名自动 HTTPS 模式（自动安装/配置 Caddy 申请证书，公开首页 / ，全功能管理后台 /admin）
+curl -fsSL https://raw.githubusercontent.com/kukumi1/pulse-observatory/main/install.sh | sudo sh -s -- \
+  --domain pulse.example.com
 
-# 3. 生产推荐：前后台双域名物理隔离（公开站硬拦截 /admin 返回 404）
-curl -fsSL https://raw.githubusercontent.com/kukumi1/pulse-observatory/main/install.sh | sudo sh -s --   --domain pulse.example.com   --admin-domain pulse-admin.example.com
-
-# 4. 全能二合一模式：同时启用内置转发子内核（探针 + Realm 转发 + sing-box + 订阅 + Web SSH）
-curl -fsSL https://raw.githubusercontent.com/kukumi1/pulse-observatory/main/install.sh | sudo sh -s --   --domain pulse.example.com   --admin-domain pulse-admin.example.com   --with-forwarder
+# 3. 生产推荐：公开前台与管理后台双域名物理隔离（公开站硬拦截 /admin 与 /fl/* 返回 404）
+curl -fsSL https://raw.githubusercontent.com/kukumi1/pulse-observatory/main/install.sh | sudo sh -s -- \
+  --domain pulse.example.com \
+  --admin-domain pulse-admin.example.com
 ```
 
-- **首次登录**：安装结束时终端会打印管理员账号 `admin` 与 **16 位随机密码**；忘记密码随时可执行 `--reset-password` 一键重置。
-- **一键无损升级**：重跑同一条安装命令即可自动在线备份 SQLite、保留原配置与账号并平滑升级。
-- **状态与卸载**：查看状态附加 `--status`；卸载附加 `--uninstall`（默认保留数据库，彻底清除附加 `--uninstall --purge`）。
+- **首次登录**：安装结束自动打印管理员账号 `admin` 与 **16 位随机密码**（同时自动同步为 Web SSH 终端的初始解锁密码）；忘记密码随时执行 `sudo sh install.sh --reset-password`。
+- **一键无损升级**：重跑同一条安装命令即可自动在线 `VACUUM INTO` 备份 SQLite、保留原有配置与密钥并平滑升级。
+- **仅需纯探针模式**：若不需要任何转发与节点菜单，安装时附加 `--without-forwarder` 即可运行单进程纯 Python 探针。
+- **状态与卸载**：查看状态附加 `--status`；卸载附加 `--uninstall`（默认保留数据与密钥，彻底清除附加 `--uninstall --purge`）。
 
-### 方式二：Docker / Docker Compose 一键部署（零特权容器）
+### 方式二：Docker / Docker Compose 一键部署（单容器全功能合一）
 
-官方多架构镜像 `ghcr.io/kukumi1/pulse-observatory:latest` 已内置预构建正式前端静态资源，非 root（`UID 10001`）开箱即用：
+官方多架构镜像 `ghcr.io/kukumi1/pulse-observatory:latest`（`amd64` / `arm64`）**单容器已同时内置探针主核、正式前端与转发子内核**，无需 `--privileged` 或 `NET_ADMIN`，内部自动降权为非 root（`UID 10001`）运行，主密钥与双数据库均自动持久化在 `/data` 挂载卷内：
 
 ```bash
-# 单行 Docker 启动（默认绑定本机 127.0.0.1:18080）
-docker run -d --name pulse-observatory --restart unless-stopped   -p 127.0.0.1:18080:8080   -e PULSE_PUBLIC_URL=https://pulse.example.com   -v "$(pwd)/pulse-data:/data"   ghcr.io/kukumi1/pulse-observatory:latest
+# 单行启动全功能面板（默认绑定本机 127.0.0.1:18080，探针 + 转发与节点开箱全齐）
+docker run -d --name pulse-observatory --restart unless-stopped \
+  -p 127.0.0.1:18080:8080 \
+  -e PULSE_PUBLIC_URL=https://pulse.example.com \
+  -v "$(pwd)/pulse-data:/data" \
+  ghcr.io/kukumi1/pulse-observatory:latest
 
 # 查看首次启动自动生成的管理员随机密码
 docker logs pulse-observatory | grep -A 6 '首次启动已自动生成管理员账号'
 ```
 
-或使用 [`docker-compose.yml`](docker-compose.yml) 一键启动：
+或使用 [`docker-compose.yml`](docker-compose.yml) 一键启动 / 升级：
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/kukumi1/pulse-observatory/main/docker-compose.yml
 PULSE_PUBLIC_URL=https://pulse.example.com docker compose up -d
+
+# 升级已有容器（包括从旧版 v1.0.0 一键升级解锁完整「转发与节点」菜单）
+docker compose pull && docker compose up -d
 ```
 
+> **重要备份提示**：容器首次启动会在挂载卷内自动生成 `pulse-data/forwarder/master.key`（宿主机部署位于 `/etc/pulse-observatory/forwarder-master.key`），用于 `AES-256-GCM` 加密所有受控机器 SSH 凭据与节点密钥，**请务必离线另存备份一份**。
+
 <details>
-<summary>⚙️ 环境变量、密码重置与节点接入说明</summary>
+<summary>⚙️ 环境变量、反向代理要点、机器接入与密码重置说明</summary>
 
 <br />
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `PULSE_PUBLIC_URL` | `http://127.0.0.1:18080` | 公开前台外部地址（用于生成 Agent 接入命令） |
-| `PULSE_ADMIN_URL` | 空（与公开站同域） | 独立管理后台域名（设置后自动启用双域名导航与安全边界） |
-| `PULSE_BIND` / `PULSE_PORT` | `127.0.0.1` / `18080` | 服务端 HTTP 监听地址与端口 |
-| `PULSE_DB` | `/var/lib/pulse-observatory/pulse.sqlite3` | SQLite 主数据库文件路径 |
-| `PULSE_SERVE_PUBLIC_DIR` | `/opt/pulse-observatory/public` | 服务端直接托管的正式前端静态产物目录 |
-| `PULSE_FLUX_BRIDGE_SECRET` | 空（默认隐藏转发菜单） | 配置共享密钥后激活内置转发子内核 SSO 与机器双向同步 |
+| `PULSE_PUBLIC_URL` | `http://127.0.0.1:18080` | 公开前台外部 HTTPS 地址（用于生成探针 Agent 接入命令） |
+| `PULSE_ADMIN_URL` | 空（与公开站同域 `/admin`） | 独立管理后台 HTTPS 域名（设置后公开域名自动拦截 `/fl/*` 等后台路径） |
+| `PULSE_ENABLE_FORWARDER` | `true` | 默认开启内置转发与节点全套功能；设为 `false` 则切换为纯探针模式 |
+| `PULSE_HOST_BIND` | `127.0.0.1:18080` | `docker-compose.yml` 映射到宿主机的监听地址与端口 |
+| `PULSE_DB` | `/data/pulse.sqlite3` | 探针主数据库路径（转发库默认同卷存放于 `/data/forwarder/fluxlite.db`） |
 
-- **接入被监控 Linux VPS**：登录管理后台 → **「工作空间 → 机器 → ＋ 新增机器」** → 复制一次性单行接入命令在目标 VPS 以 `root`/`sudo` 执行；收到心跳后点击「发布」即可展示在公开大屏。
-- **自定义站点品牌与展牌**：进入后台 **「个人中心 → 站点品牌与首页展牌」**，随时修改站点名称与首页插画展牌标语，保存即时生效。
-- **忘记密码重置**：宿主机执行 `sudo sh install.sh --reset-password`；Docker 执行 `docker exec -it pulse-observatory python3 /app/server.py reset-password`。
+- **自行使用 Nginx / 1Panel / 宝塔反代 `127.0.0.1:18080` 时**：只需反代这**一个端口**，并开启 WebSocket 支持（`Upgrade` / `Connection` 头，供 Web SSH 终端与审计 Agent 使用）及关闭 SSE 缓冲（对 `/api/nodes/stream`、`/api/admin/stream`、`/fl/api/events` 设置 `proxy_buffering off;`），即可获得 1 秒级实时丝滑体验。
+- **一步接入被控 VPS（探针 + 转发一次完成）**：登录管理后台 → **「工作空间 → 机器 → ＋ 新增机器」** → 默认即生成全能单行命令（NAT 机器可同时展开填写映射端口池），在目标 VPS 以 `root`/`sudo` 执行一次（或切到「SSH 直连部署」填密码/私钥一键远程安装），即可同时拥有实时探针观测与端口转发/建节点能力。
+- **自定义站点名称与首页展牌**：进入 **「系统与账号 → 个人中心 → 站点品牌与首页展牌」**，在线修改品牌名与首页四块插画展牌标语，保存即时生效。
+- **忘记管理员密码重置**：宿主机执行 `sudo sh install.sh --reset-password`；Docker 执行 `docker exec -it pulse-observatory reset-password`。
 
 </details>
 
 ### 方式三：从源码运行与测试
 
-需要 Python `3.11+`（无需 `pip install` 任何包）与 Node.js `22+`：
+需要 Python `3.11+`（零第三方 `pip` 包依赖）与 Node.js `22+`：
 
 ```bash
 # 构建正式前端静态资源
 node pulse-server/frontend-live/build-release.cjs
 
-# 本地直接启动（同时托管正式前端 / 与管理后台 /admin）
+# 本地直接启动（托管正式前端 / 与管理后台 /admin）
 PULSE_SERVE_PUBLIC_DIR=pulse-server/frontend-live/public python3 pulse-server/server.py
 
 # 运行全量单元测试、集成流测试与无头浏览器 E2E 回归
@@ -127,24 +140,25 @@ node pulse-server/test_frontend.cjs
 
 ## 📚 文档导航
 
-完整文档见 **[心率跳动使用文档](https://kukumi1.github.io/pulse-observatory/)**：
+完整功能细节、原理剖析与排障指南见 **[心率跳动使用文档](https://kukumi1.github.io/pulse-observatory/)**：
 
-- **架构与规划**：[架构说明](https://kukumi1.github.io/pulse-observatory/ARCHITECTURE)（[全景与双域隔离](https://kukumi1.github.io/pulse-observatory/ARCHITECTURE#系统全景) · [1s 实时推送与分层存储](https://kukumi1.github.io/pulse-observatory/ARCHITECTURE#实时推送与分层聚合) · [隐私与 CSP 安全模型](https://kukumi1.github.io/pulse-observatory/ARCHITECTURE#安全与隐私边界) · [数据模型](https://kukumi1.github.io/pulse-observatory/ARCHITECTURE#数据模型)） · [路线图与限制](https://kukumi1.github.io/pulse-observatory/ROADMAP)（[设计取舍](https://kukumi1.github.io/pulse-observatory/ROADMAP#设计取舍) · [后续规划](https://kukumi1.github.io/pulse-observatory/ROADMAP#后续规划)）
-- **部署与日常运维**：[部署与运维手册](https://kukumi1.github.io/pulse-observatory/OPERATIONS)（[一键脚本与双域名隔离](https://kukumi1.github.io/pulse-observatory/OPERATIONS#宿主机一键部署) · [Docker 与 Compose](https://kukumi1.github.io/pulse-observatory/OPERATIONS#容器部署) · [品牌定制与密码恢复](https://kukumi1.github.io/pulse-observatory/OPERATIONS#账号与站点品牌) · [无锁在线热备与恢复](https://kukumi1.github.io/pulse-observatory/OPERATIONS#在线热备与恢复) · [升级与故障排查](https://kukumi1.github.io/pulse-observatory/OPERATIONS#升级与故障排查)）
-- **观测指标与转发联动**：[网络观测与流量配额](https://kukumi1.github.io/pulse-observatory/OBSERVATIONS)（[节点接入与 Alpine 支持](https://kukumi1.github.io/pulse-observatory/OBSERVATIONS#接入被监控节点) · [分省三网与 5s 自定义脉冲](https://kukumi1.github.io/pulse-observatory/OBSERVATIONS#延迟与自定义脉冲) · [回程路由、BGP 与 IP 质量](https://kukumi1.github.io/pulse-observatory/OBSERVATIONS#回程路由与-bgp) · [流量账本与配额熔断](https://kukumi1.github.io/pulse-observatory/OBSERVATIONS#流量账本与配额熔断)） · [内置转发全能模式](https://kukumi1.github.io/pulse-observatory/FORWARDER)（[工作原理](https://kukumi1.github.io/pulse-observatory/FORWARDER#架构原理) · [一键开启方式](https://kukumi1.github.io/pulse-observatory/FORWARDER#开启方式) · [单一机器底座联动](https://kukumi1.github.io/pulse-observatory/FORWARDER#单一机器底座)）
+- **架构与规划**：[架构说明](https://kukumi1.github.io/pulse-observatory/ARCHITECTURE)（[系统全景与双核桥接](https://kukumi1.github.io/pulse-observatory/ARCHITECTURE#系统全景与双核协作) · [单端口透明代理与双域隔离](https://kukumi1.github.io/pulse-observatory/ARCHITECTURE#单端口透明代理与双域隔离) · [1s SSE 广播与分层聚合](https://kukumi1.github.io/pulse-observatory/ARCHITECTURE#实时推送与分层聚合) · [转发幂等、抓包与入口溯源决策](https://kukumi1.github.io/pulse-observatory/ARCHITECTURE#关键工程决策) · [双库数据模型](https://kukumi1.github.io/pulse-observatory/ARCHITECTURE#双库数据模型)） · [路线图与限制](https://kukumi1.github.io/pulse-observatory/ROADMAP)（[设计取舍](https://kukumi1.github.io/pulse-observatory/ROADMAP#设计取舍) · [已知限制](https://kukumi1.github.io/pulse-observatory/ROADMAP#已知限制) · [后续规划](https://kukumi1.github.io/pulse-observatory/ROADMAP#后续规划)）
+- **部署、机器与运维**：[部署与运维手册](https://kukumi1.github.io/pulse-observatory/OPERATIONS)（[宿主机一键部署](https://kukumi1.github.io/pulse-observatory/OPERATIONS#宿主机一键部署) · [Docker 单容器全能部署](https://kukumi1.github.io/pulse-observatory/OPERATIONS#容器部署) · [Nginx / Caddy 反代要点](https://kukumi1.github.io/pulse-observatory/OPERATIONS#反向代理要点) · [单一机器底座与端口池](https://kukumi1.github.io/pulse-observatory/OPERATIONS#单一机器底座与端口池) · [IPv6 单栈与 NAT 映射入口](https://kukumi1.github.io/pulse-observatory/OPERATIONS#ipv6-入口与-nat-映射) · [账号同步与站点品牌展牌](https://kukumi1.github.io/pulse-observatory/OPERATIONS#账号与站点品牌) · [双库无锁热备与恢复](https://kukumi1.github.io/pulse-observatory/OPERATIONS#双库无锁热备与恢复) · [平滑升级与节点下线](https://kukumi1.github.io/pulse-observatory/OPERATIONS#平滑升级与节点下线) · [故障排查](https://kukumi1.github.io/pulse-observatory/OPERATIONS#故障排查)）
+- **探针大屏与网络观测**：[探针视图与网络观测](https://kukumi1.github.io/pulse-observatory/OBSERVATIONS)（[四大公开视图与三种脉冲](https://kukumi1.github.io/pulse-observatory/OBSERVATIONS#四大公开视图与三种脉冲) · [单机 9 维详情解析](https://kukumi1.github.io/pulse-observatory/OBSERVATIONS#单机-9-维详情解析) · [分省三网双栈与 5s 自定义延迟](https://kukumi1.github.io/pulse-observatory/OBSERVATIONS#分省三网与-5s-自定义延迟) · [回程路由与深度网络诊断](https://kukumi1.github.io/pulse-observatory/OBSERVATIONS#回程路由与深度网络诊断) · [永久流量账本与超额熔断](https://kukumi1.github.io/pulse-observatory/OBSERVATIONS#永久流量账本与配额熔断) · [预约任务队列与 Agent OTA](https://kukumi1.github.io/pulse-observatory/OBSERVATIONS#预约探测与-agent-ota-升级)）
+- **转发、节点、订阅与告警**：[Realm 多跳转发与 Web 终端](https://kukumi1.github.io/pulse-observatory/FORWARDER)（[链路生命周期与三源端口分配](https://kukumi1.github.io/pulse-observatory/FORWARDER#链路生命周期与端口池分配) · [末跳抓包验证与漂移自愈](https://kukumi1.github.io/pulse-observatory/FORWARDER#末跳抓包验证与漂移自愈) · [实时流量审计与在线 IP 归属地](https://kukumi1.github.io/pulse-observatory/FORWARDER#实时流量审计与在线-ip-归属地) · [Web SSH 终端与快捷命令](https://kukumi1.github.io/pulse-observatory/FORWARDER#web-ssh-终端与快捷命令)） · [sing-box 节点与客户端订阅](https://kukumi1.github.io/pulse-observatory/SINGBOX)（[独立用户隔离与 8 协议](https://kukumi1.github.io/pulse-observatory/SINGBOX#独立用户隔离与支持协议) · [30 天循环额度与 tc 限速](https://kukumi1.github.io/pulse-observatory/SINGBOX#循环流量额度与上下行限速) · [外部节点无损扫描接管](https://kukumi1.github.io/pulse-observatory/SINGBOX#外部节点无损扫描与接管) · [5 格式客户端订阅打包](https://kukumi1.github.io/pulse-observatory/SINGBOX#客户端订阅与格式兼容)） · [告警中心与 Telegram 管理](https://kukumi1.github.io/pulse-observatory/ALERTS)（[探针被动告警与 Webhook](https://kukumi1.github.io/pulse-observatory/ALERTS#探针被动告警与-hmac-webhook) · [一键同步转发业务通知](https://kukumi1.github.io/pulse-observatory/ALERTS#转发业务通知与一键同步) · [Telegram 中文 Bot 与 Mini App](https://kukumi1.github.io/pulse-observatory/ALERTS#telegram-中文-bot-与内嵌管理面板)）
 
 ---
 
 ## 🛡️ 设计边界
 
-- **受控节点零入站暴露**：`pulse-agent` 仅以普通出站 HTTPS 请求向管理站发送心跳与观测结果，不在被监控 VPS 上开启任何监听端口，不接受任意远程 Shell 指令下发。
-- **公开前台零敏感字段序列化**：公开接口与 SSE 流采用严格白名单，绝不输出受控机器真实公网 IPv4 / IPv6、主机名、自定义探测目标地址或机器到期时间（`expires_at`）。
-- **转发模块完全解耦可选**：不启用 `--with-forwarder` 时系统为 100% 纯 Python 标准库探针面板，零额外进程与菜单干扰；启用时通过本机 `127.0.0.1` 回环与 `HMAC-SHA256` 时间窗签名桥接。
+- **转发与节点数据面完全独立于面板存活**：受控机器上的 Realm 与 sing-box 均作为原生 `systemd` / `OpenRC` 守护服务运行；`pulse-agent` 与转发审计 Agent 仅负责监控和日志只读采集，控制面板重启、离线或卸载 Agent 均**不会中断任何正在运行的转发链路与代理连接**。
+- **公开前台零敏感信息泄露**：公开 API 与 SSE 广播层采用严格字段白名单，绝不输出任何机器真实公网 IPv4 / IPv6、主机名、自定义探测目标地址、机器到期时间（`expires_at`）或任何转发关联字段。
+- **外部配置只读与隐私不落盘**：未显式点击「接管」前绝不修改宿主机已有 `/etc/sing-box/conf.d/*.json` 或 xray（3x-ui）配置；实时流量审计（近 1000 条）与在线客户端 IP（近 2 分钟）仅驻留于服务端内存，**绝不写入数据库磁盘**，IP 城市与运营商均通过本地 `ip2region` 离线库查询。
 
 ---
 
 ## 📄 许可与免责声明
 
-- 地图与旗帜素材源自 [Natural Earth](https://www.naturalearthdata.com/about/terms-of-use/)、[DataV GeoAtlas](https://datav.aliyun.com/portal/school/atlas/area_selector) 与 [Flagcdn](https://flagcdn.com/)；部分视图布局灵感参考 [PickMyVPS](https://www.pickmyvps.com/) 与 [Komari](https://github.com/komari-monitor/komari)（未引入其代码）。
+- 内置转发子引擎源自同作者开源项目 [FluxLite](https://github.com/kukumi1/fluxlite)（Apache-2.0）；地图与旗帜素材源自 [Natural Earth](https://www.naturalearthdata.com/about/terms-of-use/)、[DataV GeoAtlas](https://datav.aliyun.com/portal/school/atlas/area_selector) 与 [Flagcdn](https://flagcdn.com/)；部分大屏布局灵感参考 [PickMyVPS](https://www.pickmyvps.com/) 与 [Komari](https://github.com/komari-monitor/komari)（未引入其代码）。
 - 本项目基于 **Apache-2.0** 协议开源，详见 [LICENSE](LICENSE)。
-- 本项目仅供个人学习、服务器性能观测与网络技术研究使用，仅限合法合规场景；使用者应自行遵守所在地法律法规并承担使用风险，作者不对任何使用后果承担责任或提供担保。
+- 本项目仅供个人学习、服务器性能观测与合法网络运维研究使用；使用者应自行遵守所在地法律法规并承担使用风险，作者不对任何使用后果承担责任或提供担保。

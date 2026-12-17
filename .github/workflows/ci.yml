@@ -26,6 +26,7 @@ jobs:
       - name: Lint shell scripts & run agent uninstall test
         run: |
           sh -n install.sh
+          sh -n docker-entrypoint.sh
           sh -n pulse-server/install-agent.sh
           sh -n pulse-server/uninstall-agent.sh
           sh -n pulse-server/update-agent.sh

@@ -17,7 +17,7 @@ LISTEN="127.0.0.1:18080"
 DOMAIN=""
 ADMIN_DOMAIN=""
 VERSION="latest"
-WITH_FORWARDER=0
+WITH_FORWARDER=1
 ACTION="install"
 PURGE=0
 
@@ -37,7 +37,8 @@ Options:
   --domain <fqdn>         Public domain; automatically configures Caddy HTTPS reverse proxy
   --admin-domain <fqdn>   Optional separate admin domain (blocks /admin on public domain with 404)
   --listen <host:port>    Backend listen address (default: 127.0.0.1:18080)
-  --with-forwarder        Also install & link built-in forwarding engine (Realm + sing-box + Web SSH)
+  --with-forwarder        Enable built-in forwarding engine: Realm + sing-box + Web SSH (default: on)
+  --without-forwarder     Disable built-in forwarding engine (pure probe-only mode)
   --version <tag>         Install a specific release tag (default: latest)
   --status                Show service status and listening address
   --reset-password        Generate a fresh random admin password
@@ -53,6 +54,7 @@ while [ $# -gt 0 ]; do
     --admin-domain)  [ $# -ge 2 ] || fail "Missing value for --admin-domain"; ADMIN_DOMAIN="$2"; shift 2 ;;
     --listen)        [ $# -ge 2 ] || fail "Missing value for --listen"; LISTEN="$2"; shift 2 ;;
     --with-forwarder) WITH_FORWARDER=1; shift ;;
+    --without-forwarder) WITH_FORWARDER=0; shift ;;
     --version)       [ $# -ge 2 ] || fail "Missing value for --version"; VERSION="$2"; shift 2 ;;
     --status)        ACTION="status"; shift ;;
     --reset-password) ACTION="reset-password"; shift ;;
@@ -158,7 +160,8 @@ case "$ARCH_RAW" in
 esac
 
 if [ "$WITH_FORWARDER" -eq 1 ] && [ -z "$GO_ARCH" ]; then
-  fail "--with-forwarder supports x86_64 (amd64) and aarch64 (arm64) only."
+  warn "Built-in forwarder supports x86_64 (amd64) and aarch64 (arm64) only; falling back to probe-only mode."
+  WITH_FORWARDER=0
 fi
 
 if ! id -u pulse >/dev/null 2>&1; then
@@ -192,7 +195,7 @@ if [ -f "${DATA_DIR}/pulse.sqlite3" ]; then
   STAMP="$(date +%Y%m%d-%H%M%S)"
   install -d -m 0700 -o pulse -g pulse "${DATA_DIR}/backups"
   log "Backing up existing SQLite database before upgrade..."
-  su -s /bin/sh pulse -c "python3 -c \"import sqlite3; s=sqlite3.connect('${DATA_DIR}/pulse.sqlite3'); d=sqlite3.connect('${DATA_DIR}/backups/pre-upgrade-${STAMP}.sqlite3'); s.backup(d); d.close(); s.close()\"" || warn "Pre-upgrade backup skipped."
+  su -s /bin/sh pulse -c "python3 -c \"import sqlite3; c=sqlite3.connect('${DATA_DIR}/pulse.sqlite3', timeout=20); c.execute('VACUUM INTO \\'${DATA_DIR}/backups/pre-upgrade-${STAMP}.sqlite3\\''); c.close()\"" || warn "Pre-upgrade backup skipped."
 fi
 
 mkdir -p "${TMP_DIR}/extracted"
@@ -250,8 +253,10 @@ if [ "$WITH_FORWARDER" -eq 1 ]; then
 
   if ! grep -q '^PULSE_FLUX_BRIDGE_SECRET=' "$ENV_FILE" || [ -z "$(sed -n 's/^PULSE_FLUX_BRIDGE_SECRET=//p' "$ENV_FILE")" ]; then
     B_SEC="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
-    FWD_PUB="$(sed -n 's/^PULSE_ADMIN_URL=//p' "$ENV_FILE")"
-    [ -z "$FWD_PUB" ] && FWD_PUB="$(sed -n 's/^PULSE_PUBLIC_URL=//p' "$ENV_FILE")"
+    FWD_BASE="$(sed -n 's/^PULSE_ADMIN_URL=//p' "$ENV_FILE")"
+    [ -z "$FWD_BASE" ] && FWD_BASE="$(sed -n 's/^PULSE_PUBLIC_URL=//p' "$ENV_FILE")"
+    FWD_BASE="${FWD_BASE%/}"
+    FWD_PUB="${FWD_BASE}/fl"
     cat >> "$ENV_FILE" <<EOF
 PULSE_FLUX_BRIDGE_URL=http://127.0.0.1:7800
 PULSE_FLUX_BRIDGE_SECRET=${B_SEC}
@@ -261,6 +266,13 @@ FLUXLITE_PUBLIC_URL=${FWD_PUB}
 PULSE_FORWARDER_DB=${DATA_DIR}/forwarder/fluxlite.db
 EOF
   fi
+
+  FWD_EXTRA_ARGS=""
+  EFF_BASE="$(sed -n 's/^PULSE_ADMIN_URL=//p' "$ENV_FILE")"
+  [ -z "$EFF_BASE" ] && EFF_BASE="$(sed -n 's/^PULSE_PUBLIC_URL=//p' "$ENV_FILE")"
+  case "$EFF_BASE" in
+    http://*) FWD_EXTRA_ARGS=" --insecure-cookies" ;;
+  esac
 
   cat > "/etc/systemd/system/${FWD_SERVICE_NAME}.service" <<EOF
 [Unit]
@@ -276,7 +288,7 @@ Group=pulse
 WorkingDirectory=${DATA_DIR}/forwarder
 EnvironmentFile=${ENV_FILE}
 Environment=FLUXLITE_MASTER_KEY_FILE=${CONF_DIR}/forwarder-master.key
-ExecStart=${APP_DIR}/bin/pulse-forwarder --listen 127.0.0.1:7800 --data ${DATA_DIR}/forwarder
+ExecStart=${APP_DIR}/bin/pulse-forwarder --listen 127.0.0.1:7800 --data ${DATA_DIR}/forwarder${FWD_EXTRA_ARGS}
 UMask=0077
 Restart=always
 RestartSec=3
@@ -362,7 +374,7 @@ if [ -n "$DOMAIN" ]; then
             header_up X-Forwarded-Prefix "/fl"
         }
     }
-    @fluxCompat path /sub/* /enroll.sh /uninstall.sh /api/enroll/* /api/agent/* /telegram /telegram/* /api/telegram/*
+    @fluxCompat path /sub/* /uninstall.sh /api/enroll/key /api/enroll/realm /api/enroll/report /api/agent/ws /api/agent/binary /telegram /telegram/* /api/telegram/*
     handle @fluxCompat {
         reverse_proxy 127.0.0.1:7800
     }'

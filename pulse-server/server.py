@@ -12,6 +12,10 @@ from flux_bridge import (
     FluxBridgeClient, FluxBridgeError, build_unified_install_command,
     ensure_flux_bridge_schema, reconcile_flux_links,
 )
+from flux_proxy import (
+    FluxTunnelTracker, handle_flux_proxy, is_internal_bridge_path,
+    resolve_flux_proxy_route,
+)
 from alerts import (
     AlertDispatcher, TELEGRAM_API_BASE, TG_TOKEN_RE, evaluate_block_alerts,
     evaluate_periodic_alerts, evaluate_route_alerts, load_alert_config,
@@ -826,6 +830,7 @@ class PulseServer(ThreadingHTTPServer):
     def __init__(self, address, db, admin=None, public_url='http://127.0.0.1:8080', *, fast_lane: bool | None = None, auto_seed_cn=None, admin_url=None, admin_username='admin', admin_password=None, telegram_api_base=TELEGRAM_API_BASE, flux_bridge: FluxBridgeClient | None = None):
         self.db = str(db)
         self.flux_bridge = FluxBridgeClient() if flux_bridge is None else flux_bridge
+        self.flux_tunnels = FluxTunnelTracker(self)
         self.flux_link_lock = Lock()
         high_memory = _high_memory_host()
         self._mmap_size = _sqlite_setting('PULSE_SQLITE_MMAP_MB', 2048 if high_memory else 0) * 1024**2
@@ -1609,11 +1614,25 @@ class PulseServer(ThreadingHTTPServer):
         return payload
 
     def start_warmup(self) -> None:
-        """Start one-shot background cache warmup for production HTTPS server."""
+        """Start one-shot background cache warmup and forwarder account bootstrap."""
         if self.public_url.startswith('https://') and self._warmup_thread is None:
             th = Thread(target=self._warmup_caches, name='pulse-cache-warmup', daemon=True)
             self._warmup_thread = th
             th.start()
+        if self.flux_bridge.enabled and self.initial_credentials:
+            init_u, init_p = self.initial_credentials
+            def _bootstrap_forwarder() -> None:
+                for _ in range(25):
+                    if self._closing:
+                        return
+                    try:
+                        if self.flux_bridge.ensure_initialized(init_u, init_p):
+                            return
+                    except FluxBridgeError:
+                        pass
+                    if self._maint_stop.wait(0.4):
+                        return
+            Thread(target=_bootstrap_forwarder, name='pulse-flux-bootstrap', daemon=True).start()
     def start_maintenance(self, interval: float = 60.0, initial_delay: float = 5.0) -> None:
         """Start the background latency rollup / retention / cache keep-warm loop."""
         if self._maint_thread is not None:
@@ -1698,6 +1717,7 @@ class PulseServer(ThreadingHTTPServer):
         return counts
     def shutdown(self):
         self.sse.stop()
+        self.flux_tunnels.stop()
         super().shutdown()
 
     def server_close(self):
@@ -1705,6 +1725,8 @@ class PulseServer(ThreadingHTTPServer):
         self._maint_stop.set()
         if hasattr(self, 'sse'):
             self.sse.stop()
+        if hasattr(self, 'flux_tunnels'):
+            self.flux_tunnels.stop()
         self._http_pool.shutdown(wait=True)
         if self._flush_thread is not None:
             self._flush_thread.join()
@@ -3444,7 +3466,8 @@ class Handler(BaseHTTPRequestHandler):
         for item in cookies:
             self.send_header('Set-Cookie', item)
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != 'HEAD':
+            self.wfile.write(body)
     def reply(self, code, payload, cookie=None):
         self.send_blob(code,json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode(), 'application/json; charset=utf-8',cookie)
     def send_file_download(self, file_path: Path, download_name: str, media_type: str) -> None:
@@ -3642,9 +3665,16 @@ class Handler(BaseHTTPRequestHandler):
         item = cookies.get('fluxlite_session')
         return item.value if item and re.fullmatch(r'[A-Za-z0-9_-]{1,256}', item.value) else ''
 
-    def _issue_flux_session(self) -> tuple[dict, str]:
+    def _issue_flux_session(
+        self,
+        fallback_username: str = 'admin',
+        fallback_password: str | None = None,
+    ) -> tuple[dict, str]:
         """Validate bridge output before using any of it in an HTTP header."""
-        sso = self.pulse.flux_bridge.issue_sso()
+        sso = self.pulse.flux_bridge.issue_sso(
+            fallback_username=fallback_username,
+            fallback_password=fallback_password,
+        )
         token = sso.get('token')
         age = sso.get('max_age') or SESSION_SECONDS
         if (not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,256}', token)
@@ -3656,8 +3686,13 @@ class Handler(BaseHTTPRequestHandler):
         """Refresh only the embedded session, keeping the token out of JSON."""
         if not self.pulse.flux_bridge.enabled:
             return self.reply(200, {'ok': False, 'enabled': False})
+        uname = 'admin'
+        with self.server.connection() as c:
+            row = c.execute('SELECT username FROM admin_accounts WHERE id=1').fetchone()
+            if row and row['username']:
+                uname = row['username']
         try:
-            sso, cookie = self._issue_flux_session()
+            sso, cookie = self._issue_flux_session(fallback_username=uname)
         except FluxBridgeError as exc:
             return self.reply(200, {'ok': False, 'enabled': True, 'error': str(exc)})
         return self.reply(200, {'ok': True, 'enabled': True, 'username': sso.get('username', ''),
@@ -3711,7 +3746,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.pulse.flux_bridge.enabled:
                 result['flux_enabled'] = True
                 try:
-                    cookies.append(self._issue_flux_session()[1])
+                    cookies.append(self._issue_flux_session(uname, raw_pass)[1])
                 except FluxBridgeError as exc:
                     logging.warning('FluxLite login unavailable (HTTP %s)', exc.status)
             return self.reply(200, result, cookies)
@@ -4136,10 +4171,19 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch(self):
         path=self.path.split('?',1)[0]
         method=self.command
-        if method=='GET' and path in self.server.public_bundle_assets:
+        if is_internal_bridge_path(path):
+            raise Problem(404,'页面或接口不存在')
+        if self.pulse.flux_bridge.enabled:
+            flux_route = resolve_flux_proxy_route(
+                path,
+                has_public_asset=(path in self.server.public_bundle_assets),
+            )
+            if flux_route is not None:
+                return handle_flux_proxy(self, flux_route)
+        if method in ('GET','HEAD') and path in self.server.public_bundle_assets:
             blob, mime = self.server.public_bundle_assets[path]
             return self.send_blob(200, blob, f'{mime}; charset=utf-8', cache='public, max-age=31536000, immutable')
-        if method=='GET' and path in self.server.assets:
+        if method in ('GET','HEAD') and path in self.server.assets:
             if path=='/favicon.ico':
                 return self.send_blob(200,self.server.assets[path],'image/x-icon')
             kind={'/ui.js':'text/javascript','/ui.css':'text/css','/admin.js':'text/javascript','/admin.css':'text/css','/favicon.svg':'image/svg+xml','/agent.py':'text/plain','/install-agent.sh':'text/plain','/enroll.sh':'text/plain','/uninstall-agent.sh':'text/plain','/update-agent.sh':'text/plain','/pulse-agent.service':'text/plain'}.get(path,'text/html')
@@ -4154,7 +4198,7 @@ class Handler(BaseHTTPRequestHandler):
             if admin:
                 self.admin_auth()
             return self.server.sse.attach(self, 'admin' if admin else 'public')
-        if method=='GET' and path in ('/healthz','/api/nodes'):
+        if method in ('GET','HEAD') and path in ('/healthz','/api/nodes'):
             with self.server.connection() as c:
                 if path=='/healthz':
                     c.execute('SELECT 1 FROM nodes LIMIT 1').fetchone()
@@ -5425,6 +5469,13 @@ class Handler(BaseHTTPRequestHandler):
                         c.execute('DELETE FROM admin_sessions')
                     audit(c,'admin_password_change')
                     summary=self._account_summary(c)
+                if self.pulse.flux_bridge.enabled:
+                    self.pulse.flux_bridge.sync_password(
+                        str(summary.get('username') or 'admin'),
+                        cur_pw,
+                        new_pw,
+                        session_token=self.flux_cookie_token(),
+                    )
                 return self.reply(200,{'ok':True,'account':summary},cookie)
             if method=='POST' and path=='/api/admin/account/reset-password':
                 payload=self.body()
@@ -6079,7 +6130,7 @@ class Handler(BaseHTTPRequestHandler):
             logging.exception('Unhandled request failure')
             try: self.reply(500,{'error':'服务暂时异常'})
             except (OSError,ValueError): pass
-    do_GET=do_POST=handle_method
+    do_GET=do_POST=do_PUT=do_PATCH=do_DELETE=do_HEAD=handle_method
 
 def _validate_origin_url(url: str, env_name: str) -> str:
     """Validate an HTTPS origin URL (or HTTP loopback for local tests)."""

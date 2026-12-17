@@ -1,14 +1,26 @@
 # Changelog
 
-## v1.0.0 — 开源首发正式版
+All notable changes to **Pulse Observatory (心率跳动)** are documented in this file.
 
-### 核心能力
-- **实时观测大屏**：1 秒级 SSE 硬件负载与实时吞吐推送，支持探针卡片（含 3D 交互地球仪）、Komari 高密度监控矩阵、多机同屏对比与跨区组网计算器四大视图，原生支持浅色 / 深色 / 自动主题。
-- **全维网络质量探测**：支持国内分省三网（电信 / 联通 / 移动）IPv4 & IPv6 双栈延迟、最快 5 秒级自定义 TCP/ICMP 延迟任务、回程路由追踪与劣化告警、三网测速、RIPEstat BGP 路径聚合、IP 质量评估与端口封锁检测。
-- **流量账本与配额保护**：永久日度流量账本、周期重置及超额自动告警与高耗流测试熔断。
-- **管理与运维体系**：
-  - 支持公开展示域名与管理后台域名双域名物理隔离；
-  - 支持在后台「个人中心 → 站点品牌与首页展牌」实时自定义站点名称与首页插画展牌标语；
-  - 支持探针被动告警（Telegram Bot / HMAC Webhook）与基于 SQLite `VACUUM INTO` 的在线无锁定时热备；
-  - 支持默认纯探针轻量运行，亦可通过 `--with-forwarder` 一键联动内置转发子引擎（Realm 多跳转发、sing-box 代理节点、客户端订阅与 Web SSH 终端）。
-- **双形态一键部署**：提供宿主机单行 POSIX `install.sh` 安装器与 `ghcr.io/kukumi1/pulse-observatory:latest`（`linux/amd64`、`linux/arm64`）零特权容器镜像。
+## [1.1.0] - 2026-12-17
+
+### Added
+- **All-in-One Default Docker Image & Installer**: Official `ghcr.io/kukumi1/pulse-observatory` multi-arch container (`amd64` / `arm64`) and `install.sh` now bundle and enable both the 1-second Pulse probe server and the built-in forwarding engine (`Realm` + `sing-box` + `Clients Subscriptions` + `Traffic Audit` + `Web SSH`) out of the box—no second container or extra flags required (`PULSE_ENABLE_FORWARDER=false` or `--without-forwarder` remains available for pure probe-only deployments).
+- **Single-Port HTTP / SSE / WebSocket Transparent Proxy (`flux_proxy.py`)**: Native loopback reverse proxy inside `pulse-server` transparently serves `/fl/*`, `/sub/*`, `/telegram*`, chunked SSE (`/fl/api/events`), and detached full-duplex WebSockets (`/fl/api/nodes/{id}/console`, `/api/agent/ws`) over a single container/host port while strictly blocking external access to `/api/internal*` (`404`) and enforcing dual-domain isolation boundaries.
+- **Zero-Touch Forwarder Account Bootstrap & Password Sync**: Fresh installations and upgrades from `v1.0.0` automatically initialize the empty forwarding database with the administrator's Pulse credentials on startup/login and keep Web SSH terminal unlock passwords synchronized when changed in the Pulse account center.
+- **Comprehensive Full-Feature Documentation & Quick Navigation**: Expanded `README.md` quick navigation and the VitePress documentation site with in-depth guides covering all 4 public views, 9-tab node diagnostics, single-machine unified base, NAT port pools, IPv6 single-stack/mapped entries, `sing-box` 8-protocol isolation & external adoption, 5-format subscriptions, 3-second memory-only traffic audit, and Telegram Bot / Mini App management.
+
+### Fixed
+- Fixed single-domain Caddy and single-port proxy routing rules so `/api/agent/ws` and `/api/agent/binary` never collide with Pulse probe endpoints (`/api/agent/enroll`, `/api/agent/heartbeat`) and `/enroll.sh` remains orthogonal to `/fl/enroll.sh`.
+- Upgraded `install.sh` pre-upgrade SQLite backup to `VACUUM INTO` for lock-free snapshots under high-frequency heartbeats.
+
+## [1.0.0] - 2026-12-17
+
+### Added
+- **1-Second Real-Time Observatory**: High-frequency SSE live stream (`/api/nodes/stream`, `/api/admin/stream`) with sub-second CPU, memory, disk, and bandwidth telemetry, 3D interactive globe, Komari-style multi-density monitor view (4 density modes), multi-node side-by-side latency comparison, and cross-region mesh calculator.
+- **Multi-Carrier Dual-Stack Latency & 5s Custom Pulses**: Province-level China Telecom / Unicom / Mobile IPv4 & IPv6 latency tracking, 5-second custom TCP/ICMP latency tasks with per-node overview card pinning, automatic IPv4/IPv6 grouping, and smart hiding of IPv4-only nodes in IPv6 views.
+- **Deep Network Diagnostics**: Return-path traceroute tracking with route-change alerts (CN2 GIA / 9929 / CMIN2 / 163 / 4837), multi-carrier speed tests, RIPEstat BGP & RPKI inspection, IP quality scoring, and TCP/ICMP block detection.
+- **Permanent Daily Traffic Ledger & Quota Circuit Breaker**: Persistent daily RX/TX ledger with configurable billing cycles, unidirectional/bidirectional accounting, threshold alerts, and automatic suspension of bandwidth-heavy speed tests upon quota exhaustion.
+- **Dynamic Site Branding & Hero Plaque**: Runtime-configurable site title and hero illustration plaque slogans directly from the Admin Console (`Personal Center -> Site Branding`) without modifying source code.
+- **Privacy-First Architecture & Dual-Domain Isolation**: Zero public exposure of raw server IPs, hostnames, custom probe endpoints, or machine expiration dates; first-class physical domain isolation between public dashboard and admin console; strict zero-inline Content Security Policy (CSP).
+- **Lock-Free Online Backups & Open-Source Packaging**: MVCC `VACUUM INTO` online SQLite backups (paired dual-database rotation when the forwarding companion engine is enabled), one-line Linux installer (`install.sh`), non-root multi-arch Docker image (`amd64` / `arm64`), and full unit + headless browser E2E test suites.

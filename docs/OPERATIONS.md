@@ -2,53 +2,165 @@
 
 ## 宿主机一键部署
 
-在 Debian / Ubuntu / Rocky / AlmaLinux（`amd64` 或 `arm64`）管理服务器上以 `root` 或 `sudo` 执行：
+支持在 Debian / Ubuntu / Rocky / AlmaLinux（`x86_64` 与 `aarch64`）服务器上以 `root` 或 `sudo` 一键安装。**默认即部署完整版（探针主核 + 内置转发子内核）**，自动校验 GitHub Release `SHA-256`、创建低权限系统用户 `pulse` 并配置 `systemd` 开机自启：
 
 ```bash
-# 1. 仅监听本机 127.0.0.1:18080（适合已有反代或 SSH 隧道）
+# 1. 监听本机 127.0.0.1:18080（全功能单端口，适合已有 Nginx / 1Panel / 宝塔 / Cloudflare Tunnel 反代）
 curl -fsSL https://raw.githubusercontent.com/kukumi1/pulse-observatory/main/install.sh | sudo sh
 
-# 2. 单域名自动 HTTPS（自动安装并配置 Caddy /etc/caddy/conf.d/pulse-observatory.caddy）
-curl -fsSL https://raw.githubusercontent.com/kukumi1/pulse-observatory/main/install.sh | sudo sh -s --   --domain pulse.example.com
+# 2. 单域名自动 HTTPS（自动安装配置 Caddy，公开首页 https://域名/ ，管理后台 https://域名/admin）
+curl -fsSL https://raw.githubusercontent.com/kukumi1/pulse-observatory/main/install.sh | sudo sh -s -- \
+  --domain pulse.example.com
 
-# 3. 生产推荐：公开前台与管理后台双域名物理隔离
-curl -fsSL https://raw.githubusercontent.com/kukumi1/pulse-observatory/main/install.sh | sudo sh -s --   --domain pulse.example.com   --admin-domain pulse-admin.example.com
+# 3. 生产推荐：公开前台与管理后台双域名物理隔离（公开域名硬拦截 /admin 与 /fl/* 返回 404）
+curl -fsSL https://raw.githubusercontent.com/kukumi1/pulse-observatory/main/install.sh | sudo sh -s -- \
+  --domain pulse.example.com \
+  --admin-domain pulse-admin.example.com
+
+# 4. 可选：仅安装纯粹探针模式（不下载转发引擎、隐藏转发与节点菜单）
+curl -fsSL https://raw.githubusercontent.com/kukumi1/pulse-observatory/main/install.sh | sudo sh -s -- \
+  --domain pulse.example.com \
+  --without-forwarder
 ```
 
-> 若宿主机已运行 Caddy 服务，安装脚本仅向 `/etc/caddy/conf.d/pulse-observatory.caddy` 写入独立站点片段并补充 `import`，不会覆盖宿主机原有其他站点配置。
+> 若宿主机原本已运行 Caddy 服务，脚本仅向 `/etc/caddy/conf.d/pulse-observatory.caddy` 写入独立配置片段并按需追加 `import`，**绝不覆盖你原有的其他站点配置**。
 
 ## 容器部署
 
-官方镜像 `ghcr.io/kukumi1/pulse-observatory:latest` 支持 `linux/amd64` 与 `linux/arm64`，内置预构建正式前端，默认以非特权用户 `10001:10001` 运行：
+官方多架构镜像 `ghcr.io/kukumi1/pulse-observatory:latest`（支持 `linux/amd64` 与 `linux/arm64`）**单个容器内已同时内置探针主核、正式前端静态产物与转发子内核**。容器启动时自动修复挂载卷权限并降权至非特权用户 `UID 10001` 运行，无需 `--privileged`、`NET_ADMIN` 或 `host` 网络模式：
 
 ```bash
-docker run -d   --name pulse-observatory   --restart unless-stopped   -p 127.0.0.1:18080:8080   -e PULSE_PUBLIC_URL=https://pulse.example.com   -v "$(pwd)/pulse-data:/data"   ghcr.io/kukumi1/pulse-observatory:latest
+# 单行 Docker 启动全功能面板（默认绑定本机 127.0.0.1:18080）
+docker run -d \
+  --name pulse-observatory \
+  --restart unless-stopped \
+  -p 127.0.0.1:18080:8080 \
+  -e PULSE_PUBLIC_URL=https://pulse.example.com \
+  -v "$(pwd)/pulse-data:/data" \
+  ghcr.io/kukumi1/pulse-observatory:latest
+
+# 查看首次启动自动生成的 16 位管理员随机密码
+docker logs pulse-observatory | grep -A 6 '首次启动已自动生成管理员账号'
 ```
 
-使用 `docker-compose.yml` 启动：
+使用 `docker-compose.yml` 部署：
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/kukumi1/pulse-observatory/main/docker-compose.yml
 PULSE_PUBLIC_URL=https://pulse.example.com docker compose up -d
 ```
 
+若配置前后台双域名隔离，只需多传一个 `PULSE_ADMIN_URL`：
+
+```bash
+PULSE_PUBLIC_URL=https://pulse.example.com \
+PULSE_ADMIN_URL=https://pulse-admin.example.com \
+docker compose up -d
+```
+
+### 核心环境变量一览
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `PULSE_PUBLIC_URL` | `http://127.0.0.1:18080` | 公开前台外部访问地址（用于拼装探针一键接入命令与跨域校验） |
+| `PULSE_ADMIN_URL` | 空（与公开站同域 `/admin`） | 独立管理后台外部地址（设置后启用双域名安全隔离边界） |
+| `PULSE_ENABLE_FORWARDER` | `true` | Docker 容器是否启用内置转发与节点子内核（设 `false` 为纯探针） |
+| `PULSE_BIND` / `PULSE_PORT` | `0.0.0.0` / `8080`（容器） | 后端 HTTP 监听地址与端口（宿主机脚本默认为 `127.0.0.1:18080`） |
+| `PULSE_DB` | `/data/pulse.sqlite3` | 探针 SQLite 主数据库路径 |
+| `PULSE_FORWARDER_DATA_DIR` | `/data/forwarder` | 容器内置转发引擎数据与密钥目录（含 `fluxlite.db`、`master.key`） |
+
+## 反向代理要点
+
+当你使用宝塔、1Panel、Nginx 或自定义 Caddy 反代本机单端口 `127.0.0.1:18080` 时，**无需单独反代 7800 端口**（`18080` 已原生透明代理 `/fl/*`、`/sub/*`、SSE 与 WebSocket），只需确保开启 **WebSocket 升级头** 与 **SSE 零缓冲**：
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:18080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $http_connection;
+    proxy_read_timeout 3600s;
+}
+
+# 保障 1 秒级实时吞吐与转发事件流零缓冲立即推送
+location ~ ^/(api/nodes/stream|api/admin/stream|fl/api/events)$ {
+    proxy_pass http://127.0.0.1:18080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 3600s;
+}
+```
+
+## 单一机器底座与端口池
+
+在管理后台 **「工作空间 → 机器 → ＋ 新增机器」** 中，每台 VPS 只需添加一次即可同时具备探针监控与端口转发/建节点能力：
+
+1. **三种接入姿势**：
+   - **全能单行命令（推荐）**：填写机器名称（NAT 机可展开预设外部 SSH 端口与可用端口池），复制生成的一条组合命令在目标 VPS 以 `root` 执行，一次自动完成 SSH 公钥授权、Realm 静态内核安装、转发审计 Agent 连接与 `pulse-agent` 实时探针注册，并在后台自动 `1:1` 绑定。
+   - **SSH 免登远程部署**：切换到 SSH 直连模式，填入 IP、SSH 端口与密码或私钥（支持选择一台已接入机器作为 **ProxyJump 跳板机** 穿透连接纯内网/国内难连机器），由控制端自动远程完成探针与转发双端部署。
+   - **存量后补开启**：若某台机器最初仅以「纯探针」接入，随时可在机器列表点击该行的 **`+ 开启转发`** 按钮一键补装转发能力。
+2. **端口池配置准则**：
+   - 端口池限定转发引擎可在该机器上自动分配的监听端口范围，默认 **`10000-65535`**（向上顺序选取空闲端口，自动避开低位特权端口）。
+   - **NAT 共享 IP 机器务必修改端口池**：必须将起始与结束端口改为服务商实际映射给你的端口区间（例如 `20100-20199`），否则自动分配到映射区间外的端口会导致链路虽在容器内启动但外部无法连入。
+   - 分配器会自动合并检查 **面板库已占端口**、**机器 `ss -tuln` 监听端口** 以及 **`iptables-save -t nat` 中被 DNAT/REDIRECT 劫持的隐藏端口**。
+
+## IPv6 入口与 NAT 映射
+
+当运营商晚高峰 IPv4 拥堵而 IPv6 畅通时，可在「转发链路 → IPv6 转发」创建仅通过 IPv6 接入、落地仍走 IPv4 的跨栈中转链路：
+
+- **原生公网 IPv6 机器**：先在机器列表点击「更多 → 重探测转发环境」，面板确认该机具备全局公网 IPv6（排除 `fc00::/7` ULA 私网地址）且 `/proc/sys/net/ipv6/bindv6only` 为 `0` 后，首跳即可开启 IPv6 入口。Realm 会以 `ipv6_only = true` 纯单栈监听 `[::]:端口`，确保客户端流量 100% 真实走 IPv6，且仅影响第 1 跳（后续中转跳无需具备 IPv6）。
+- **服务商映射型 IPv6（NAT 机器）**：部分 NAT 服务商提供一个公网 IPv6 入口地址，并在宿主机网关将其转发进容器内部的 IPv4 地址（容器自身只有 `fd` 开头的内网 v6）。此时只需在机器「编辑 → 转发连接与端口池 → **IPv6 入口地址**」中手填服务商提供的公网 IPv6 地址：面板会自动让首跳在容器内按 **IPv4** 监听对应映射端口，对外则展示该公网 IPv6 入口供客户端连接。
+
 ## 账号与站点品牌
 
-- **获取初始管理员密码**：首次启动会自动初始化账号 `admin` 与 16 位高强度随机密码（宿主机安装结束自动打印，Docker 环境执行 `docker logs pulse-observatory | grep -A 6 '首次启动已自动生成管理员账号'` 查看）。
-- **命令行重置密码**：
+- **密码统一与 Web SSH 解锁联动**：首次安装自动生成的 16 位随机管理员密码（或升级后首次登录的管理员密码）会自动同步初始化内置转发子内核；后续在 **「系统与账号 → 个人中心 → 修改登录密码」** 更新密码（长度 ≥ 12 位）时，也会自动同步更新 Web SSH 终端的二次解锁密码。
+- **命令行应急重置密码**：
   - 宿主机：`curl -fsSL https://raw.githubusercontent.com/kukumi1/pulse-observatory/main/install.sh | sudo sh -s -- --reset-password`
-  - Docker：`docker exec -it pulse-observatory python3 /app/server.py reset-password`
-- **自定义站点品牌与首页展牌**：登录管理后台 → **「个人中心 → 站点品牌与首页展牌」**，可在线修改公开前台的站点名称、开关顶部插画展牌以及修改四块展牌铭牌文案，保存后无需重启即时生效。
+  - Docker：`docker exec -it pulse-observatory reset-password`
+- **自定义站点品牌与首页展牌**：进入 **「系统与账号 → 个人中心 → 站点品牌与首页展牌」**，可随时修改公开大屏左上角与浏览器标题的站点名称（1–24 字）、一键显示或隐藏首页插画展牌，并自由定义展牌主标题、左右铭牌与气泡标语，保存后无需重启立即生效。
 
-## 在线热备与恢复
+## 双库无锁热备与恢复
+
+### 必须备份的核心文件
+
+| 部署方式 | 关键文件 | 作用与丢失后果 |
+| --- | --- | --- |
+| **Docker 容器** | `pulse-data/forwarder/master.key`<br>`pulse-data/pulse.sqlite3`<br>`pulse-data/forwarder/fluxlite.db` | **`master.key` 是解密所有 SSH 凭据与节点密钥的唯一主密钥，务必离线单独备份一份**；两个 `.db/.sqlite3` 分别保存探针历史与转发链路配置。 |
+| **宿主机脚本** | `/etc/pulse-observatory/forwarder-master.key`<br>`/var/lib/pulse-observatory/pulse.sqlite3`<br>`/var/lib/pulse-observatory/forwarder/fluxlite.db` | 同上。主密钥与数据库切勿只存放在同一台机器上。 |
+
+### 在线自动与手动热备
 
 进入管理后台 **「系统与账号 → 告警与备份 → 数据备份与配置导出」**：
 
-1. **自动无锁定时快照**：基于 SQLite `VACUUM INTO` MVCC 只读快照机制生成紧凑一致性备份（可选 Gzip 压缩），即使在数十台节点 1 秒级并发心跳写入下也绝不锁库或饥饿重试；当启用内置转发子内核时，自动同步生成 `pulse-backup-*.sqlite3.gz` 与 `pulse-forwarder-backup-*.sqlite3.gz` 并分组独立轮转保留份数。
-2. **手动导出**：支持随时一键下载最新 SQLite 压缩热备、裸库或已脱敏的 JSON 集群配置包。
+1. 开启定时自动备份后，系统按设定周期使用 SQLite `VACUUM INTO` 无锁快照同时生成 `pulse-backup-时间戳.sqlite3.gz`（探针主库）与 `pulse-forwarder-backup-时间戳.sqlite3.gz`（转发子库），并按设定保留份数对两套库**分组独立轮转**，互不挤占配额。
+2. 支持随时点击「立即创建快照」、「导出主数据库 (.gz)」或「导出脱敏配置包 (.json)」下载至本地电脑保存。
 
-## 升级与故障排查
+## 平滑升级与节点下线
 
-- **平滑升级**：宿主机直接重跑原 `install.sh` 命令（脚本自动在线备份现有 `pulse.sqlite3` 并保留 `/etc/pulse-observatory/pulse.env`）；Docker 环境执行 `docker compose pull && docker compose up -d`。
-- **SSE 实时速率不刷新（停留在数秒轮询）**：检查前置反向代理（Nginx / Cloudflare / 自建 Caddy）是否对 `/api/nodes/stream` 与 `/api/admin/stream` 关闭了响应缓冲（Nginx 需设置 `proxy_buffering off;`，Caddy 设置 `flush_interval -1`）。
-- **卸载服务**：执行 `install.sh --uninstall` 停止并移除服务与程序（默认保留 `/var/lib/pulse-observatory` 数据；需连同数据库彻底删除时附加 `--uninstall --purge`）。
+- **平滑升级面板**：
+  - 宿主机一键脚本环境：直接重跑原 `install.sh` 命令（自动生成升级前数据库快照并保留 `/etc/pulse-observatory/pulse.env` 与主密钥）。
+  - Docker 环境：执行 `docker compose pull && docker compose up -d`（或重新 `pull` 后使用同一 `-v` 数据卷重建容器）。
+  - 升级面板控制端**不会**中断受控机器上正在运行的 Realm 转发与 sing-box 代理服务。
+- **彻底下线一台受控 VPS**：
+  1. 若该机器仍承载着转发链路或订阅节点，先在面板删除对应链路与节点；
+  2. 在面板「机器」列表点击「更多 → 删除机器」（支持已到期失联机器自动免连秒删面板记录）；
+  3. 若机器仍在线且不再使用，可在该机器上以 `root` 执行清理命令，干净移除探针服务、转发服务、`FLUXLITE_ACCT` 流量计数链以及面板写入的 `fluxlite-*` SSH 公钥（不影响你自己的 SSH 公钥和其他手工服务）：
+     ```bash
+     curl -fsSL https://你的管理域名/uninstall-agent.sh | sudo sh
+     curl -fsSL https://你的管理域名/fl/uninstall.sh | sudo sh
+     ```
+
+## 故障排查
+
+- **朋友从 v1.0.0 Docker 镜像升级后怎样出现「转发与节点」菜单**：只需执行 `docker pull ghcr.io/kukumi1/pulse-observatory:latest` 并重启容器（确保未将 `PULSE_ENABLE_FORWARDER` 设为 `false`），刷新管理后台即可看到完整左侧「转发与节点」菜单。
+- **公开大屏实时带宽几秒才跳一次（未进入 1 秒级流式刷新）**：检查前置 Nginx / CDN 是否缓冲了 `/api/nodes/stream`（按上方反代配置为 stream 路径添加 `proxy_buffering off;`；若套了 Cloudflare CDN，确认未开启破坏长连接流式刷新的缓存规则）。
+- **点击「SSH 终端」连接失败**：确认前置反向代理已配置 `Upgrade $http_upgrade` 与 `Connection $http_connection`，且 `Host` 头原样透传（Web 终端强制校验 WebSocket `Origin` 与 `Host` 一致以防御跨站劫持）。
+- **IPv6 转发链路提示 `Address already in use`**：`[::]:端口` 需要独占该端口的 IPv6 通配空间，在目标机执行 `ss -tlnp | grep <端口>` 检查是否有其他进程已绑定该端口的具体 IPv6 地址，更换一个空闲端口下发即可。

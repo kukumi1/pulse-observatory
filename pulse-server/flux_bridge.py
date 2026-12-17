@@ -6,6 +6,7 @@ import hmac
 import ipaddress
 import json
 import os
+import secrets
 import sqlite3
 import threading
 import time
@@ -98,9 +99,86 @@ class FluxBridgeClient:
             raise FluxBridgeError(502, '转发引擎响应格式错误')
         return result
 
-    def issue_sso(self) -> dict:
-        """Issue a panel session without changing console authentication."""
-        return self._request('POST', '/sso/issue')
+    def _public_json(self, method: str, path: str, payload: dict | None = None,
+                     *, session_token: str = '', timeout: float = 3.0) -> tuple[int, dict]:
+        """Call a regular loopback forwarder API endpoint without HMAC headers."""
+        body = (None if payload is None else
+                json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+        req = urllib.request.Request(self.base_url + path, data=body, method=method)
+        if payload is not None:
+            req.add_header('Content-Type', 'application/json')
+        if session_token:
+            req.add_header('Cookie', f'fluxlite_session={session_token}')
+        try:
+            with self._opener.open(req, timeout=timeout) as resp:
+                data = json.load(resp)
+                return resp.status, data if isinstance(data, dict) else {}
+        except urllib.error.HTTPError as exc:
+            with exc:
+                try:
+                    err = json.load(exc)
+                except ValueError:
+                    err = {}
+            return exc.code, err if isinstance(err, dict) else {}
+        except (OSError, HTTPException, ValueError) as exc:
+            raise FluxBridgeError(502, f'转发引擎暂不可用：{exc}') from exc
+
+    def ensure_initialized(self, username: str = 'admin', password: str | None = None) -> bool:
+        """Provision the initial forwarder operator account when its database is still empty."""
+        if not self.enabled:
+            return False
+        status, info = self._public_json('GET', '/api/setup/status', timeout=2.5)
+        if status != 200 or not info.get('setup_needed'):
+            return status == 200
+        uname = (username or '').strip()
+        if len(uname) < 3:
+            uname = 'admin'
+        candidates: list[str] = []
+        if isinstance(password, str) and len(password) >= 12 and password != uname:
+            candidates.append(password)
+        candidates.append(secrets.token_urlsafe(18))
+        for cand in candidates:
+            code, _ = self._public_json(
+                'POST', '/api/setup', {'username': uname, 'password': cand}, timeout=5.0,
+            )
+            if code in (200, 201, 409):
+                return True
+        return False
+
+    def sync_password(self, username: str, current_password: str, next_password: str,
+                      *, session_token: str = '') -> bool:
+        """Best-effort synchronize Web SSH unlock password when changed in Pulse console."""
+        if not self.enabled or len(next_password) < 12:
+            return False
+        try:
+            status, info = self._public_json('GET', '/api/setup/status', timeout=2.0)
+            if status == 200 and info.get('setup_needed'):
+                return self.ensure_initialized(username, next_password)
+            tok = session_token
+            if not tok:
+                sso = self.issue_sso(fallback_username=username, fallback_password=next_password)
+                tok = str(sso.get('token') or '')
+            if not tok:
+                return False
+            code, _ = self._public_json(
+                'POST', '/api/password',
+                {'current': current_password, 'next': next_password},
+                session_token=tok, timeout=4.0,
+            )
+            return code == 200
+        except FluxBridgeError:
+            return False
+
+    def issue_sso(self, *, fallback_username: str = 'admin',
+                  fallback_password: str | None = None) -> dict:
+        """Issue a panel session, auto-initializing a fresh empty forwarder DB if needed."""
+        try:
+            return self._request('POST', '/sso/issue')
+        except FluxBridgeError as exc:
+            if exc.status == 404:
+                if self.ensure_initialized(fallback_username, fallback_password):
+                    return self._request('POST', '/sso/issue')
+            raise
 
     def revoke_sso(self, token: str) -> None:
         """Revoke the panel session presented by the browser."""
