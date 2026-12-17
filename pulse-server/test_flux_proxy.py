@@ -90,6 +90,20 @@ class DummyForwarderHandler(BaseHTTPRequestHandler):
                 data.get('next', ''),
             ))
             return self._json(200, {'ok': True})
+        if parsed.path == '/api/internal/nodes' and self.command == 'GET':
+            return self._json(200, {
+                'nodes': [
+                    {
+                        'id': 52,
+                        'name': 'FAC-TW',
+                        'host': 'nat.example.test',
+                        'ssh_port': 22,
+                        'port_range_start': 20000,
+                        'port_range_end': 20100,
+                        'online': True,
+                    },
+                ],
+            })
         if parsed.path == '/api/internal/sso/issue' and self.command == 'POST':
             ts = self.headers.get('X-Pulse-Bridge-Ts', '')
             canonical = f"{ts}\nPOST\n{self.path}\n{hashlib.sha256(body).hexdigest()}"
@@ -349,6 +363,13 @@ class SinglePortFluxProxyTests(unittest.TestCase):
         with self.pulse.connection() as c:
             c.execute(
                 "INSERT INTO nodes(id,name,provider,location,specs,price,published,public_ipv4,public_ipv6,geo_json) "
+                "VALUES (10,'FACHOST-TW','FAC','','','',1,'203.0.113.10',NULL,'{\"country_code\":\"TW\"}')"
+            )
+            c.execute(
+                "INSERT INTO flux_node_links(pulse_node_id,flux_node_id,sync_name,linked_at) VALUES (10,52,1,1700000000)"
+            )
+            c.execute(
+                "INSERT INTO nodes(id,name,provider,location,specs,price,published,public_ipv4,public_ipv6,geo_json) "
                 "VALUES (13,'DATA-TW','DATAWAVE','','','',1,'1.1.1.1','2001:4860:4860::8888','{\"country_code\":\"TW\"}')"
             )
 
@@ -380,7 +401,7 @@ class SinglePortFluxProxyTests(unittest.TestCase):
         res1 = self._raw_http(
             'POST',
             '/api/admin/resolve-targets',
-            json.dumps({'hosts': ['1.1.1.1', '[2001:4860:4860:0:0:0:0:8888]', '8.8.8.8', '10.0.0.5', '127.0.0.1']}).encode(),
+            json.dumps({'hosts': ['1.1.1.1', '[2001:4860:4860:0:0:0:0:8888]', 'nat.example.test', '8.8.8.8', '10.0.0.5', '127.0.0.1']}).encode(),
             {'Content-Type': 'application/json', 'Origin': origin, 'Cookie': pulse_cookie},
         )
         body1 = json.loads(res1.read().decode())
@@ -390,6 +411,7 @@ class SinglePortFluxProxyTests(unittest.TestCase):
         self.assertEqual(targets1['1.1.1.1']['country_code'], 'TW')
         self.assertEqual(targets1['1.1.1.1']['node_name'], 'DATA-TW')
         self.assertEqual(targets1['2001:4860:4860::8888']['node_name'], 'DATA-TW')
+        self.assertEqual(targets1['nat.example.test']['node_name'], 'FACHOST-TW')
         self.assertEqual(targets1['8.8.8.8']['country_code'], 'SG')
         self.assertNotIn('10.0.0.5', targets1)
         self.assertNotIn('127.0.0.1', targets1)

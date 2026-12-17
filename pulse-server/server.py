@@ -3819,10 +3819,13 @@ class Handler(BaseHTTPRequestHandler):
 
         if links and self.pulse.flux_bridge.enabled:
             try:
-                fnodes = self.pulse.flux_bridge.list_nodes()
+                snap = self.pulse.flux_bridge.list_nodes()
+                fnodes = snap.get('nodes') if isinstance(snap, dict) else []
             except FluxBridgeError:
                 fnodes = []
-            for fn in fnodes:
+            for fn in (fnodes or ()):
+                if not isinstance(fn, dict):
+                    continue
                 fid = fn.get('id')
                 p_nid = links.get(int(fid)) if isinstance(fid, int) else None
                 meta_hit = by_nid.get(p_nid) if p_nid is not None else None
