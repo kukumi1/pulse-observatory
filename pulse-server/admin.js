@@ -3450,10 +3450,21 @@ function editNode(n) {
 function confirmNodeAction(n, action) {
   ui.revoke = n.id; ui.confirmAction = action; empty($('confirm-error'), '');
   const deleting = action === 'delete';
+  const linked = !!(deleting && n.flux?.linked);
+  const canRemoteClean = linked && n.status === 'online';
   $('confirm-title').textContent = deleting ? '确认删除机器' : '确认撤销凭据';
   $('confirm-action').textContent = deleting ? '永久删除' : '撤销凭据';
-  $('confirm-text').textContent = deleting ? `永久删除「${n.name}」？机器资料和心跳历史会被移除，前台同步下架，现有 Agent 凭据和待用注册命令都会失效。VPS 上的 Agent 程序需要另行停用。这项操作没有撤销按钮。` : `撤销「${n.name}」的 Agent 凭据及待用注册令牌？机器资料和历史仍保留。`;
-  if (deleting && n.flux?.linked) $('confirm-text').textContent += '将同时从转发引擎移除该机器（若仍挂有转发链路会自动安全拦截）。';
+  $('confirm-text').textContent = deleting ? `永久删除「${n.name}」？机器将立即从面板与前台移除，现有 Agent 凭据和待用注册命令即刻失效，主控端历史采样将在后台自动静默回收。VPS 上的 Agent 程序如需停用可按后续命令清理。` : `撤销「${n.name}」的 Agent 凭据及待用注册令牌？机器资料和历史仍保留。`;
+  if (linked) {
+    $('confirm-text').textContent += canRemoteClean
+      ? '将同时从转发引擎极速移除该机器（若仍挂有转发链路或订阅会自动安全拦截）。'
+      : '该机器当前不在线，将直接从面板与转发引擎极速移除记录（若仍挂有转发链路会自动安全拦截）。';
+  }
+  const sshWrap = $('confirm-flux-ssh-wrap'), sshBox = $('confirm-flux-ssh');
+  if (sshWrap && sshBox) {
+    sshBox.checked = false;
+    sshWrap.hidden = !canRemoteClean;
+  }
   open('confirm-dialog');
 }
 function uninstallCommand(origin,id,mode){
@@ -4170,8 +4181,13 @@ $('confirm-action').addEventListener('click', e => {
   const b = e.currentTarget, id = ui.revoke; if (b.disabled || id === null) return;
   b.disabled = true; empty($('confirm-error'), '');
   const action = ui.confirmAction === 'delete' ? 'delete' : 'revoke';
-  const name=nodeById(id)?.name;
-  api(`/api/admin/nodes/${id}/${action}`,{body:action==='delete'?{confirm:true}:{}}).then(async () => { close('confirm-dialog'); eraseRegistration(); if(action==='delete'){try{showUninstall(id,name);}catch(err){report(err);}} await loadNodes(); if(action!=='delete')tell('节点凭据已撤销。'); }).catch(err => { if (!err.silent) { if ($('confirm-dialog').open) empty($('confirm-error'),err.message); else report(err); } }).finally(() => { b.disabled = false; });
+  const node = nodeById(id), name = node?.name;
+  const delBody = { confirm: true };
+  if (action === 'delete' && node?.flux?.linked) {
+    const wantRemoteSsh = !!(node.status === 'online' && $('confirm-flux-ssh') && !$('confirm-flux-ssh-wrap')?.hidden && $('confirm-flux-ssh').checked);
+    delBody.force_flux = !wantRemoteSsh;
+  }
+  api(`/api/admin/nodes/${id}/${action}`,{body:action==='delete'?delBody:{}}).then(async () => { close('confirm-dialog'); eraseRegistration(); if(action==='delete'){try{showUninstall(id,name);}catch(err){report(err);}} await loadNodes(); if(action!=='delete')tell('节点凭据已撤销。'); }).catch(err => { if (!err.silent) { if ($('confirm-dialog').open) empty($('confirm-error'),err.message); else report(err); } }).finally(() => { b.disabled = false; });
 });
 $('enroll-dialog').addEventListener('close', () => {
   if (!$('enroll-dialog').open) {

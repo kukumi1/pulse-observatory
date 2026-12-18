@@ -11,6 +11,8 @@ from latency_rollup import (
     WM_1H_KEY,
     WM_5M_KEY,
     delete_target_samples,
+    drain_latency_purge_queue,
+    enqueue_latency_purge,
     ensure_rollup_schema,
     get_watermark,
     recent_sample_counts,
@@ -253,6 +255,57 @@ class RollupTests(unittest.TestCase):
             self.assertIn('latency_node_bucket_idx', plan)
             self.assertNotIn('latency_node_idx', plan)
             self.assertNotIn('TEMP B-TREE', plan)
+
+    def test_async_purge_queue_micro_batches_and_target_cutoff_isolation(self) -> None:
+        with self.connect() as c:
+            c.execute("INSERT INTO nodes(id,name,provider,location,specs,price,published) VALUES (2,'n2','','','','',1)")
+            c.executemany(
+                'INSERT INTO latency_samples(node_id,target_id,family,bucket,measured_at,status,rtt_ms,sent,lost) '
+                'VALUES(2,2,?,?,?,?,?,3,0)',
+                [('ipv4', NOW - 7200 + idx * 60, NOW - 7200 + idx * 60 + 2, 'ok', 22.0) for idx in range(110)],
+            )
+        run_latency_maintenance(self.connect, now=NOW)
+        with self.connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            for table in ('latency_samples', 'latency_rollup_5m', 'latency_rollup_1h'):
+                self.assertGreater(
+                    c.execute(f'SELECT count(*) FROM {table} WHERE node_id=1').fetchone()[0], 0, table
+                )
+            enqueue_latency_purge(c, 'node', 1, now=NOW)
+            self.assertEqual(
+                c.execute('SELECT count(*) FROM latency_purge_queue').fetchone()[0], 1
+            )
+
+        removed_node = drain_latency_purge_queue(self.connect, batch_size=120, sleep_sec=0.0)
+        self.assertGreater(removed_node, 200)
+        with self.connect() as c:
+            self.assertEqual(c.execute('SELECT count(*) FROM latency_purge_queue').fetchone()[0], 0)
+            for table in ('latency_samples', 'latency_rollup_5m', 'latency_rollup_1h'):
+                self.assertEqual(
+                    c.execute(f'SELECT count(*) FROM {table} WHERE node_id=1').fetchone()[0], 0, table
+                )
+                self.assertGreater(
+                    c.execute(f'SELECT count(*) FROM {table} WHERE node_id=2').fetchone()[0], 0, table
+                )
+
+        # Target purge records max_measured_at and advances target_id_counter, never erasing newer rows.
+        with self.connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            enqueue_latency_purge(c, 'target', 2, now=NOW)
+            counter_val = c.execute('SELECT last_id FROM target_id_counter WHERE id=1').fetchone()[0]
+            self.assertGreaterEqual(counter_val, 2)
+            # Simulate a post-cutoff row inserted with measured_at > NOW
+            c.execute(
+                'INSERT INTO latency_samples(node_id,target_id,family,bucket,measured_at,status,rtt_ms,sent,lost) '
+                'VALUES(2,2,?,?,?,?,?,3,0)',
+                ('ipv4', NOW + 120, NOW + 125, 'ok', 18.0),
+            )
+        removed_target = drain_latency_purge_queue(self.connect, batch_size=100, sleep_sec=0.0)
+        self.assertGreater(removed_target, 0)
+        with self.connect() as c:
+            self.assertEqual(c.execute('SELECT count(*) FROM latency_purge_queue').fetchone()[0], 0)
+            rem = c.execute('SELECT measured_at FROM latency_samples WHERE target_id=2').fetchall()
+            self.assertEqual([r[0] for r in rem], [NOW + 125])
 
 
 if __name__ == '__main__':

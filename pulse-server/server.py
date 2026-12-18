@@ -195,8 +195,9 @@ from zstatic_catalog import (
 )
 from intl_catalog import builtin_intl_targets, sync_intl_targets
 from latency_rollup import (
-    delete_node_samples, delete_target_samples, ensure_rollup_schema,
-    recent_sample_counts, run_latency_maintenance,
+    delete_node_samples, delete_target_samples, drain_latency_purge_queue,
+    enqueue_latency_purge, ensure_rollup_schema, recent_sample_counts,
+    run_latency_maintenance,
 )
 from speed_catalog import (
     MAX_SELECTED_SPEED_TARGETS, SPEED_CARRIERS, SPEED_CONFIG_SETTING_KEY,
@@ -397,6 +398,18 @@ def audit(
 def next_node_id(c):
     c.execute('UPDATE node_id_counter SET last_id=max(last_id,COALESCE((SELECT max(id) FROM nodes),0))+1 WHERE id=1')
     return c.execute('SELECT last_id FROM node_id_counter WHERE id=1').fetchone()[0]
+
+
+def next_target_id(c: sqlite3.Connection) -> int:
+    """Allocate a monotonically increasing target ID so deleted target purges never collide."""
+    c.execute(
+        'UPDATE target_id_counter SET last_id=max('
+        'last_id,'
+        'COALESCE((SELECT max(id) FROM observation_targets),0),'
+        "COALESCE((SELECT max(entity_id) FROM latency_purge_queue WHERE kind='target'),0)"
+        ')+1 WHERE id=1'
+    )
+    return int(c.execute('SELECT last_id FROM target_id_counter WHERE id=1').fetchone()[0])
 
 def secret():
     return secrets.token_urlsafe(32)
@@ -972,6 +985,9 @@ class PulseServer(ThreadingHTTPServer):
         self._warmup_thread = None
         self._maint_thread = None
         self._backup_thread = None
+        self._purge_thread: Thread | None = None
+        self._latency_maint_lock = Lock()
+        self._purge_wake = Event()
         self._maint_stop = Event()
         self.target_counts_cache = None
         self.live_lock = RLock()
@@ -1110,6 +1126,8 @@ class PulseServer(ThreadingHTTPServer):
                     'ON CONFLICT(key) DO UPDATE SET value=excluded.value'
                 )
             c.execute('INSERT OR IGNORE INTO node_id_counter SELECT 1, max(COALESCE((SELECT max(id) FROM nodes),0),COALESCE((SELECT max(node_id) FROM audit_events),0))')
+            c.execute("INSERT OR IGNORE INTO target_id_counter SELECT 1, max(COALESCE((SELECT max(id) FROM observation_targets),0),COALESCE((SELECT max(entity_id) FROM latency_purge_queue WHERE kind='target'),0))")
+            has_pending_purge = bool(c.execute('SELECT 1 FROM latency_purge_queue LIMIT 1').fetchone())
             if auto_seed_cn and c.execute("SELECT count(*) FROM observation_targets WHERE category='cn'").fetchone()[0] == 0:
                 sync_zstatic_targets(c, builtin_zstatic_targets('dualstack'))
                 audit(c, 'target_sync_zstatic')
@@ -1133,6 +1151,8 @@ class PulseServer(ThreadingHTTPServer):
         if self.fast_lane:
             self._flush_thread = Thread(target=self._flush_loop, name='pulse-hb-flush', daemon=True)
             self._flush_thread.start()
+        if has_pending_purge:
+            self.wake_latency_purge()
 
     def _flush_loop(self):
         while not self._maint_stop.wait(3.0):
@@ -1708,6 +1728,54 @@ class PulseServer(ThreadingHTTPServer):
                     if self._maint_stop.wait(0.4):
                         return
             Thread(target=_bootstrap_forwarder, name='pulse-flux-bootstrap', daemon=True).start()
+    def wake_latency_purge(self) -> None:
+        """Signal the background micro-batch reaper to drain deleted node/target latency samples."""
+        if self._closing:
+            return
+        self._purge_wake.set()
+        with self.live_lock:
+            if self._purge_thread is None or not self._purge_thread.is_alive():
+                th = Thread(target=self._purge_worker_loop, name='pulse-latency-purge', daemon=True)
+                self._purge_thread = th
+                th.start()
+
+    def _purge_worker_loop(self) -> None:
+        while not self._closing and not self._maint_stop.is_set():
+            if not self._purge_wake.wait(2.0):
+                try:
+                    with self.connection() as c:
+                        still_queued = bool(c.execute('SELECT 1 FROM latency_purge_queue LIMIT 1').fetchone())
+                except sqlite3.Error:
+                    still_queued = False
+                if not still_queued:
+                    with self.live_lock:
+                        if not self._purge_wake.is_set():
+                            return
+            self._purge_wake.clear()
+            if self._closing or self._maint_stop.is_set():
+                return
+            try:
+                with self._latency_maint_lock:
+                    removed = drain_latency_purge_queue(self.connection, stop_event=self._maint_stop)
+                if removed > 0:
+                    with self.live_lock:
+                        self.target_counts_cache = None
+                    logging.info('Background latency purge removed %d sample/rollup rows', removed)
+            except Exception:
+                logging.warning('Background latency purge failed', exc_info=True)
+
+    def wait_for_latency_purge(self, timeout: float = 10.0) -> bool:
+        """Block until latency_purge_queue is completely drained (primarily for deterministic tests)."""
+        self.wake_latency_purge()
+        deadline = time.monotonic() + max(0.1, float(timeout))
+        while time.monotonic() < deadline:
+            with self.connection() as c:
+                if not c.execute('SELECT 1 FROM latency_purge_queue LIMIT 1').fetchone():
+                    return True
+            time.sleep(0.015)
+        with self.connection() as c:
+            return not bool(c.execute('SELECT 1 FROM latency_purge_queue LIMIT 1').fetchone())
+
     def start_maintenance(self, interval: float = 60.0, initial_delay: float = 5.0) -> None:
         """Start the background latency rollup / retention / cache keep-warm loop."""
         if self._maint_thread is not None:
@@ -1721,8 +1789,9 @@ class PulseServer(ThreadingHTTPServer):
         while not self._closing:
             started = time.monotonic()
             try:
-                stats = run_latency_maintenance(self.connection)
-                if stats.get('rolled_5m', 0) > 50000 or stats.get('purged_raw'):
+                with self._latency_maint_lock:
+                    stats = run_latency_maintenance(self.connection, stop_event=self._maint_stop)
+                if stats.get('rolled_5m', 0) > 50000 or stats.get('purged_raw') or stats.get('purged_queued'):
                     logging.info('Latency maintenance: %s (%.1fs)', stats, time.monotonic() - started)
             except Exception:
                 logging.warning('Latency maintenance failed', exc_info=True)
@@ -1798,6 +1867,7 @@ class PulseServer(ThreadingHTTPServer):
     def server_close(self):
         self._closing = True
         self._maint_stop.set()
+        self._purge_wake.set()
         if hasattr(self, 'sse'):
             self.sse.stop()
         if hasattr(self, 'flux_tunnels'):
@@ -1809,6 +1879,8 @@ class PulseServer(ThreadingHTTPServer):
         self.alert_dispatcher.stop()
         if self._warmup_thread is not None and self._warmup_thread.is_alive():
             self._warmup_thread.join(timeout=2.0)
+        if self._purge_thread is not None and self._purge_thread.is_alive():
+            self._purge_thread.join(timeout=3.0)
         if self._maint_thread is not None and self._maint_thread.is_alive():
             self._maint_thread.join(timeout=2.0)
         if self._backup_thread is not None and self._backup_thread.is_alive():
@@ -5382,11 +5454,12 @@ class Handler(BaseHTTPRequestHandler):
                             found={r[0] for r in c.execute(f'SELECT id FROM nodes WHERE id IN ({ph})',(*bind_ids,)).fetchall()}
                             if len(found)!=len(bind_ids): raise Problem(400,'关联机器列表中包含不存在的机器')
                         existing = custom_target_rows(c) if cfg['category']=='custom' and not cfg['sort_order'] else []
-                        tid=c.execute(
-                            'INSERT INTO observation_targets(name,category,region,carrier,host,port,peer_node_id,trace_enabled,enabled,protocol,interval_sec,sort_order,created_at) '
-                            'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                            (cfg['name'],cfg['category'],cfg['region'],cfg['carrier'],cfg['host'],cfg['port'],cfg['peer_node_id'],cfg['trace_enabled'],cfg['enabled'],cfg['protocol'],cfg['interval_sec'],cfg['sort_order'],int(time.time())),
-                        ).lastrowid
+                        tid=next_target_id(c)
+                        c.execute(
+                            'INSERT INTO observation_targets(id,name,category,region,carrier,host,port,peer_node_id,trace_enabled,enabled,protocol,interval_sec,sort_order,created_at) '
+                            'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                            (tid,cfg['name'],cfg['category'],cfg['region'],cfg['carrier'],cfg['host'],cfg['port'],cfg['peer_node_id'],cfg['trace_enabled'],cfg['enabled'],cfg['protocol'],cfg['interval_sec'],cfg['sort_order'],int(time.time())),
+                        )
                         if any(int(r['sort_order'] or 0) > 0 for r in existing):
                             ordered = ordered_custom_targets(existing, self.server.target_sample_counts(c))
                             ids = [t['id'] for t in ordered]
@@ -5471,7 +5544,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not existing: raise Problem(404,'观测端点不存在')
                     if taction=='delete':
                         c.execute('DELETE FROM target_nodes WHERE target_id=?',(tid,))
-                        delete_target_samples(c, tid)
+                        enqueue_latency_purge(c, 'target', tid)
                         c.execute('DELETE FROM route_traces WHERE target_id=?',(tid,))
                         c.execute('DELETE FROM route_changes WHERE target_id=?',(tid,))
                         c.execute('DELETE FROM observation_targets WHERE id=?',(tid,))
@@ -5512,6 +5585,8 @@ class Handler(BaseHTTPRequestHandler):
                                 remove_target_from_nodes_overview(c, tid, active_nids)
                         t_det=' · '.join(x for x in (cfg['category'], cfg['region']+cfg['carrier'], cfg['protocol'].upper(), f"{cfg['interval_sec']}s") if x)
                         audit(c,'target_edit',None,target_name=f"端点「{cfg['name']}」",detail=t_det)
+                if taction == 'delete':
+                    self.server.wake_latency_purge()
                 self.server.targets_changed()
                 return self.reply(200,{'ok':True})
             ncustom=re.fullmatch(r'/api/admin/nodes/([1-9]\d{0,14})/custom-targets',path)
@@ -6191,7 +6266,7 @@ class Handler(BaseHTTPRequestHandler):
                         c.execute('DELETE FROM telemetry_history WHERE node_id=?',(i,))
                         c.execute('DELETE FROM node_traffic_daily WHERE node_id=?',(i,))
                         c.execute('DELETE FROM node_reports WHERE node_id=?',(i,))
-                        delete_node_samples(c, i)
+                        enqueue_latency_purge(c, 'node', i)
                         c.execute('DELETE FROM route_traces WHERE node_id=?',(i,))
                         c.execute('DELETE FROM route_changes WHERE node_id=?',(i,))
                         c.execute('DELETE FROM speed_samples WHERE node_id=?',(i,))
@@ -6200,11 +6275,16 @@ class Handler(BaseHTTPRequestHandler):
                         c.execute('DELETE FROM block_checks WHERE node_id=?',(i,))
                         c.execute('DELETE FROM target_nodes WHERE node_id=?',(i,))
                         c.execute("DELETE FROM alert_states WHERE state_key IN (?,?,?,?) OR state_key LIKE ?",(f'node_online:{i}',f'expiry:{i}',f'route:{i}',f'traffic:{i}',f'block:{i}:%'))
-                        for peer_t in c.execute('SELECT id FROM observation_targets WHERE peer_node_id=?',(i,)).fetchall():
-                            delete_target_samples(c, peer_t['id'])
-                        c.execute('DELETE FROM route_traces WHERE target_id IN (SELECT id FROM observation_targets WHERE peer_node_id=?)',(i,))
-                        c.execute('DELETE FROM route_changes WHERE target_id IN (SELECT id FROM observation_targets WHERE peer_node_id=?)',(i,))
-                        c.execute('DELETE FROM observation_targets WHERE peer_node_id=?',(i,))
+                        peer_tids = [int(r['id']) for r in c.execute('SELECT id FROM observation_targets WHERE peer_node_id=?',(i,)).fetchall()]
+                        if peer_tids:
+                            peer_ph = ','.join('?' for _ in peer_tids)
+                            for ptid in peer_tids:
+                                enqueue_latency_purge(c, 'target', ptid)
+                            c.execute(f'DELETE FROM route_traces WHERE target_id IN ({peer_ph})',(*peer_tids,))
+                            c.execute(f'DELETE FROM route_changes WHERE target_id IN ({peer_ph})',(*peer_tids,))
+                            c.execute(f'DELETE FROM observation_targets WHERE id IN ({peer_ph})',(*peer_tids,))
+                            for ptid in peer_tids:
+                                prune_overview_latency_for_target(c, ptid, keep_node_ids=set())
                         c.execute('DELETE FROM flux_node_links WHERE pulse_node_id=?', (i,))
                         c.execute('DELETE FROM flux_manual_unlinks WHERE pulse_node_id=?', (i,))
                         c.execute('DELETE FROM flux_pending_tickets WHERE pulse_node_id=?', (i,))
@@ -6232,6 +6312,8 @@ class Handler(BaseHTTPRequestHandler):
                     elif action == 'delete':
                         snap_det = ' · '.join(x for x in (row['provider'], row['location']) if x)
                     audit(c, ('unpublish' if action=='publish' and not body['published'] else action), i, target_name=snap_name, detail=snap_det)
+                if action == 'delete':
+                    self.server.wake_latency_purge()
                 if action in ('publish','delete','revoke'):
                     self.server.bump_obs_version(invalidate=True)
                 elif action=='edit':

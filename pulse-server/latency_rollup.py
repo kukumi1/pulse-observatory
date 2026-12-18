@@ -43,6 +43,17 @@ CREATE INDEX IF NOT EXISTS latency_rollup_1h_bucket ON latency_rollup_1h(bucket)
 CREATE INDEX IF NOT EXISTS latency_target_idx ON latency_samples(target_id,measured_at);
 CREATE INDEX IF NOT EXISTS latency_node_bucket_idx ON latency_samples(node_id,bucket);
 DROP INDEX IF EXISTS latency_node_idx;
+CREATE TABLE IF NOT EXISTS latency_purge_queue(
+ kind TEXT NOT NULL CHECK(kind IN ('node','target')),
+ entity_id INTEGER NOT NULL,
+ max_measured_at INTEGER,
+ queued_at INTEGER NOT NULL,
+ PRIMARY KEY(kind,entity_id)
+);
+CREATE TABLE IF NOT EXISTS target_id_counter(
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ last_id INTEGER NOT NULL
+);
 '''
 
 TIER_TABLES = {'5m': ('latency_rollup_5m', WM_5M_KEY), '1h': ('latency_rollup_1h', WM_1H_KEY)}
@@ -191,6 +202,177 @@ def _purge(db_connect, table: str, cutoff: int, rowid: bool) -> int:
             return removed
 
 
+def enqueue_latency_purge(
+    conn: sqlite3.Connection,
+    kind: str,
+    entity_id: int,
+    *,
+    now: int | None = None,
+    max_measured_at: int | None = None,
+) -> None:
+    """Persist an asynchronous background purge job for a deleted node or target."""
+    if kind not in ('node', 'target'):
+        raise ValueError(f'Unsupported purge kind: {kind}')
+    eid = int(entity_id)
+    now_val = int(time.time()) if now is None else int(now)
+    max_at: int | None = None
+    if kind == 'target':
+        conn.execute(
+            'INSERT INTO target_id_counter(id,last_id) VALUES(1,?) '
+            'ON CONFLICT(id) DO UPDATE SET last_id=max(target_id_counter.last_id,excluded.last_id)',
+            (eid,),
+        )
+        if max_measured_at is None:
+            row = conn.execute(
+                'SELECT max(measured_at) FROM latency_samples WHERE target_id=?',
+                (eid,),
+            ).fetchone()
+            max_at = int(row[0]) if (row and row[0] is not None) else now_val
+        else:
+            max_at = int(max_measured_at)
+    conn.execute(
+        'INSERT INTO latency_purge_queue(kind,entity_id,max_measured_at,queued_at) VALUES(?,?,?,?) '
+        'ON CONFLICT(kind,entity_id) DO UPDATE SET '
+        'max_measured_at=CASE WHEN excluded.max_measured_at IS NULL THEN NULL '
+        'ELSE max(COALESCE(latency_purge_queue.max_measured_at,0),excluded.max_measured_at) END,'
+        'queued_at=excluded.queued_at',
+        (kind, eid, max_at, now_val),
+    )
+
+
+def _sleep_interruptible(stop_event, seconds: float) -> bool:
+    """Sleep briefly between micro-batches; return True if shutdown was signaled."""
+    if stop_event is not None:
+        return bool(stop_event.wait(seconds))
+    if seconds > 0:
+        time.sleep(seconds)
+    return False
+
+
+def drain_latency_purge_queue(
+    db_connect,
+    *,
+    stop_event=None,
+    batch_size: int = 2500,
+    sleep_sec: float = 0.008,
+) -> int:
+    """Incrementally erase raw and rollup latency rows for deleted nodes/targets in tiny write locks."""
+    limit = max(100, int(batch_size))
+    try:
+        with db_connect() as c:
+            jobs = [
+                (str(r[0]), int(r[1]), None if r[2] is None else int(r[2]))
+                for r in c.execute(
+                    'SELECT kind,entity_id,max_measured_at FROM latency_purge_queue '
+                    'ORDER BY queued_at ASC, kind ASC, entity_id ASC'
+                ).fetchall()
+            ]
+    except sqlite3.OperationalError:
+        return 0
+    if not jobs:
+        return 0
+
+    total_removed = 0
+    for kind, eid, max_at in jobs:
+        if stop_event is not None and stop_event.is_set():
+            return total_removed
+        is_node = kind == 'node'
+        if is_node:
+            raw_sql = (
+                f'SELECT rowid FROM latency_samples INDEXED BY latency_node_bucket_idx '
+                f'WHERE node_id=? LIMIT {limit}'
+            )
+            raw_args: tuple = (eid,)
+        elif max_at is not None:
+            raw_sql = (
+                f'SELECT rowid FROM latency_samples INDEXED BY latency_target_idx '
+                f'WHERE target_id=? AND measured_at<=? LIMIT {limit}'
+            )
+            raw_args = (eid, max_at)
+        else:
+            raw_sql = (
+                f'SELECT rowid FROM latency_samples INDEXED BY latency_target_idx '
+                f'WHERE target_id=? LIMIT {limit}'
+            )
+            raw_args = (eid,)
+
+        while True:
+            if stop_event is not None and stop_event.is_set():
+                return total_removed
+            with db_connect() as c:
+                rcur = c.cursor()
+                rcur.row_factory = None
+                rids = [r[0] for r in rcur.execute(raw_sql, raw_args).fetchall()]
+                rcur.close()
+            if not rids:
+                break
+            ph = ','.join('?' for _ in rids)
+            with db_connect() as c:
+                c.execute('BEGIN IMMEDIATE')
+                n = c.execute(f'DELETE FROM latency_samples WHERE rowid IN ({ph})', rids).rowcount
+            total_removed += int(n or 0)
+            if len(rids) < limit:
+                break
+            if _sleep_interruptible(stop_event, sleep_sec):
+                return total_removed
+
+        for rtable, node_idx in (
+            ('latency_rollup_5m', 'latency_rollup_5m_node'),
+            ('latency_rollup_1h', 'latency_rollup_1h_node'),
+        ):
+            if is_node:
+                sel_sql = (
+                    f'SELECT target_id,node_id,family,bucket FROM {rtable} INDEXED BY {node_idx} '
+                    f'WHERE node_id=? LIMIT {limit}'
+                )
+                sel_args: tuple = (eid,)
+            elif max_at is not None:
+                sel_sql = (
+                    f'SELECT target_id,node_id,family,bucket FROM {rtable} '
+                    f'WHERE target_id=? AND measured_at<=? LIMIT {limit}'
+                )
+                sel_args = (eid, max_at)
+            else:
+                sel_sql = (
+                    f'SELECT target_id,node_id,family,bucket FROM {rtable} '
+                    f'WHERE target_id=? LIMIT {limit}'
+                )
+                sel_args = (eid,)
+            del_sql = f'DELETE FROM {rtable} WHERE target_id=? AND node_id=? AND family=? AND bucket=?'
+            while True:
+                if stop_event is not None and stop_event.is_set():
+                    return total_removed
+                with db_connect() as c:
+                    rcur = c.cursor()
+                    rcur.row_factory = None
+                    pks = rcur.execute(sel_sql, sel_args).fetchall()
+                    rcur.close()
+                if not pks:
+                    break
+                with db_connect() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    c.executemany(del_sql, pks)
+                total_removed += len(pks)
+                if len(pks) < limit:
+                    break
+                if _sleep_interruptible(stop_event, sleep_sec):
+                    return total_removed
+
+        if stop_event is not None and stop_event.is_set():
+            return total_removed
+        with db_connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            c.execute('DELETE FROM latency_purge_queue WHERE kind=? AND entity_id=?', (kind, eid))
+
+    if total_removed >= 5000:
+        try:
+            with db_connect() as c:
+                c.execute('PRAGMA wal_checkpoint(PASSIVE)')
+        except sqlite3.Error:
+            pass
+    return total_removed
+
+
 def run_latency_maintenance(
     db_connect,
     now: int | None = None,
@@ -198,6 +380,7 @@ def run_latency_maintenance(
     raw_retention: int | None = None,
     rollup_5m_retention: int | None = None,
     rollup_1h_retention: int | None = None,
+    stop_event=None,
 ) -> dict[str, int]:
     """Roll raw samples into 5m/1h tiers and purge expired rows. Safe to call repeatedly."""
     now = int(time.time()) if now is None else now
@@ -207,6 +390,7 @@ def run_latency_maintenance(
         rollup_5m_retention = ROLLUP_5M_RETENTION_SECONDS
     if rollup_1h_retention is None:
         rollup_1h_retention = ROLLUP_1H_RETENTION_SECONDS
+    purged_queued = drain_latency_purge_queue(db_connect, stop_event=stop_event)
     rolled_5m = _roll_tier(db_connect, 'SELECT min(bucket) FROM latency_samples', SELECT_5M, INSERT_5M, WM_5M_KEY, STEP_5M, REROLL_5M_SECONDS, now)
     rolled_1h = _roll_tier(db_connect, 'SELECT min(bucket) FROM latency_rollup_5m', SELECT_1H, INSERT_1H, WM_1H_KEY, STEP_1H, REROLL_1H_SECONDS, now)
     with db_connect() as c:
@@ -215,7 +399,7 @@ def run_latency_maintenance(
     purged_raw = _purge(db_connect, 'latency_samples', raw_cut, True)
     purged_5m = _purge(db_connect, 'latency_rollup_5m', now - rollup_5m_retention, False)
     purged_1h = _purge(db_connect, 'latency_rollup_1h', now - rollup_1h_retention, False)
-    if purged_raw > 0 or rolled_5m > 0:
+    if purged_raw > 0 or rolled_5m > 0 or purged_queued > 0:
         try:
             with db_connect() as c:
                 c.execute('PRAGMA wal_checkpoint(PASSIVE)')
@@ -227,6 +411,7 @@ def run_latency_maintenance(
         'purged_raw': purged_raw,
         'purged_5m': purged_5m,
         'purged_1h': purged_1h,
+        'purged_queued': purged_queued,
     }
 
 

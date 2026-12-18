@@ -2,6 +2,12 @@
 
 All notable changes to **Pulse Observatory (心率跳动)** are documented in this file.
 
+## [1.1.4] - 2026-12-18
+
+### Improved
+- **Sub-100ms Instant Machine & Target Deletion**: Replaced synchronous multi-million-row `latency_samples` / rollup B-Tree erasures during `POST /api/admin/nodes/{id}/delete` and `POST /api/admin/targets/{id}/delete` with a durable `latency_purge_queue` and background micro-batch reaper (lock-free `rowid` / PK pre-reads + `< 4ms` micro-transactions + automatic resume on restart), eliminating 15–35s write-lock stalls on multi-gigabyte databases and avoiding empty `peer_node_id` full-table scans on `route_traces`.
+- **Non-Blocking Forwarder Node Unlink on Delete**: Admin Console machine deletion now skips synchronous remote SSH teardown by default (`force_flux: true`, avoiding 3–10s SSH timeouts on offline or destroyed VPS instances while preserving all `< 3ms` active-route, jump-host, and subscription `409` safety guards), with an optional checkbox on online forwarding nodes when remote SSH component removal is desired.
+
 ## [1.1.3] - 2026-12-18
 
 ### Fixed

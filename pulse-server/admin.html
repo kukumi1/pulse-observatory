@@ -1264,7 +1264,14 @@
   </dialog>
   <dialog id="confirm-dialog" class="modal compact" aria-labelledby="confirm-title">
     <div class="modal-head"><h2 id="confirm-title">确认撤销凭据</h2><button class="icon-btn" type="button" data-close="confirm-dialog" aria-label="关闭">×</button></div>
-    <div class="modal-body"><p id="confirm-text"></p><p id="confirm-error" class="error-note" role="alert" hidden></p></div>
+    <div class="modal-body">
+      <p id="confirm-text"></p>
+      <label id="confirm-flux-ssh-wrap" class="enroll-check confirm-opt-check" hidden>
+        <input id="confirm-flux-ssh" type="checkbox">
+        <span>同时通过 SSH 远程卸载该机器上的转发引擎组件（耗时约 3–10 秒；机器已释放或无需远程清理时请勿勾选，直接秒删）</span>
+      </label>
+      <p id="confirm-error" class="error-note" role="alert" hidden></p>
+    </div>
     <div class="modal-foot modal-foot-end"><button class="btn" type="button" data-close="confirm-dialog" autofocus>取消</button><button id="confirm-action" class="btn danger" type="button">撤销凭据</button></div>
   </dialog>
   <template id="flux-fields">

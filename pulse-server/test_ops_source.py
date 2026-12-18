@@ -635,6 +635,116 @@ class OpsFeaturesTest(unittest.TestCase):
             code_304 = err.code
         self.assertEqual(code_304, 304)
 
+    def test_instant_node_and_target_delete_with_background_reaper_and_restart_recovery(self) -> None:
+        del_id, _ = self._create_enrolled_node('Fast-Delete-Node', version='2.12.0', last_seen_offset=0, pub_v4='203.0.113.55')
+        keep_id, _ = self._create_enrolled_node('Keep-Node', version='2.12.0', last_seen_offset=0, pub_v4='203.0.113.56')
+        _req(self.base_url, f'/api/admin/nodes/{del_id}/publish', method='POST', cookie=self.cookie, body={'published': True})
+        _req(self.base_url, f'/api/admin/nodes/{keep_id}/publish', method='POST', cookie=self.cookie, body={'published': True})
+
+        code_t1, _, raw_t1 = _req(
+            self.base_url,
+            '/api/admin/targets',
+            method='POST',
+            cookie=self.cookie,
+            body={'name': '成都移动快测', 'category': 'custom', 'target': '223.5.5.5:443', 'protocol': 'tcp', 'interval_sec': 5, 'node_ids': [del_id, keep_id]},
+        )
+        self.assertEqual(code_t1, 201)
+        tid1 = json.loads(raw_t1)['id']
+
+        now = int(time.time()) // 3600 * 3600
+        with self.srv.connection() as c:
+            c.execute('BEGIN IMMEDIATE')
+            sample_rows = [
+                (del_id, tid1, 'ipv4', now - idx * 60, now - idx * 60 + 2, 'ok', 28.5, 3, 0)
+                for idx in range(6000)
+            ] + [
+                (keep_id, tid1, 'ipv4', now - idx * 60, now - idx * 60 + 2, 'ok', 31.0, 3, 0)
+                for idx in range(150)
+            ]
+            c.executemany(
+                'INSERT INTO latency_samples(node_id,target_id,family,bucket,measured_at,status,rtt_ms,sent,lost) VALUES(?,?,?,?,?,?,?,?,?)',
+                sample_rows,
+            )
+            c.executemany(
+                'INSERT INTO latency_rollup_5m(target_id,node_id,family,bucket,measured_at,status,rtt_ms,sent,lost,samples) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                [(tid1, del_id, 'ipv4', now - idx * 300, now - idx * 300 + 60, 'ok', 28.5, 15, 0, 5) for idx in range(400)],
+            )
+
+        t0 = time.monotonic()
+        code_del, _, _ = _req(
+            self.base_url,
+            f'/api/admin/nodes/{del_id}/delete',
+            method='POST',
+            cookie=self.cookie,
+            body={'confirm': True},
+        )
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        self.assertEqual(code_del, 200)
+        self.assertLess(elapsed_ms, 800.0)
+
+        # Public and admin views drop the deleted node immediately before or during background reaping.
+        _, _, pub_raw = _req(self.base_url, '/api/nodes')
+        self.assertEqual([n['id'] for n in json.loads(pub_raw)['nodes']], [keep_id])
+        self.assertTrue(self.srv.wait_for_latency_purge(timeout=8.0))
+        with self.srv.connection() as c:
+            self.assertEqual(c.execute('SELECT count(*) FROM latency_samples WHERE node_id=?', (del_id,)).fetchone()[0], 0)
+            self.assertEqual(c.execute('SELECT count(*) FROM latency_rollup_5m WHERE node_id=?', (del_id,)).fetchone()[0], 0)
+            self.assertEqual(c.execute('SELECT count(*) FROM latency_samples WHERE node_id=?', (keep_id,)).fetchone()[0], 150)
+
+        # Target deletion never reuses the deleted target ID and drains background samples cleanly.
+        code_td, _, _ = _req(
+            self.base_url,
+            f'/api/admin/targets/{tid1}/delete',
+            method='POST',
+            cookie=self.cookie,
+            body={},
+        )
+        self.assertEqual(code_td, 200)
+        code_t2, _, raw_t2 = _req(
+            self.base_url,
+            '/api/admin/targets',
+            method='POST',
+            cookie=self.cookie,
+            body={'name': '成都联通快测', 'category': 'custom', 'target': '119.29.29.29:443', 'protocol': 'tcp', 'interval_sec': 5, 'node_ids': [keep_id]},
+        )
+        self.assertEqual(code_t2, 201)
+        tid2 = json.loads(raw_t2)['id']
+        self.assertGreater(tid2, tid1)
+        self.assertTrue(self.srv.wait_for_latency_purge(timeout=8.0))
+        with self.srv.connection() as c:
+            self.assertEqual(c.execute('SELECT count(*) FROM latency_samples WHERE target_id=?', (tid1,)).fetchone()[0], 0)
+
+        # Simulate interrupted purge across process restart: a fresh PulseServer auto-resumes draining on startup.
+        ghost_nid = 999991
+        with self.srv.connection() as c:
+            c.execute('BEGIN IMMEDIATE')
+            c.executemany(
+                'INSERT INTO latency_samples(node_id,target_id,family,bucket,measured_at,status,rtt_ms,sent,lost) VALUES(?,?,?,?,?,?,?,?,?)',
+                [(ghost_nid, tid2, 'ipv4', now - idx * 60, now - idx * 60 + 1, 'ok', 15.0, 1, 0) for idx in range(300)],
+            )
+            c.execute(
+                "INSERT INTO latency_purge_queue(kind,entity_id,max_measured_at,queued_at) VALUES('node',?,NULL,?)",
+                (ghost_nid, now),
+            )
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.srv_thread.join(timeout=2)
+
+        self.srv = PulseServer(
+            ('127.0.0.1', 0),
+            self.db_path,
+            None,
+            'http://127.0.0.1',
+            auto_seed_cn=False,
+            telegram_api_base=self.sink_url,
+        )
+        self.srv_thread = Thread(target=self.srv.serve_forever, daemon=True)
+        self.srv_thread.start()
+        self.assertTrue(self.srv.wait_for_latency_purge(timeout=8.0))
+        with self.srv.connection() as c:
+            self.assertEqual(c.execute('SELECT count(*) FROM latency_samples WHERE node_id=?', (ghost_nid,)).fetchone()[0], 0)
+            self.assertEqual(c.execute('SELECT count(*) FROM latency_purge_queue').fetchone()[0], 0)
+
 
 if __name__ == '__main__':
     unittest.main()
