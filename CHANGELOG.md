@@ -2,6 +2,11 @@
 
 All notable changes to **Pulse Observatory (心率跳动)** are documented in this file.
 
+## [1.1.5] - 2026-12-18
+
+### Added
+- **MB Precision Option for Billing-Cycle Traffic Calibration**: Added `MB` alongside `GB` and `TB` in both the **Edit Machine** (`校准本周期已用`) and **Add Machine / Enrollment Preset** (`本周期已用流量`) unit selectors so freshly reset cycles with sub-gigabyte usage (e.g., `381.11 MB`) can be entered directly without manual unit conversion.
+
 ## [1.1.4] - 2026-12-18
 
 ### Improved

@@ -833,6 +833,7 @@ document.querySelectorAll('[data-expiry-bump]').forEach(btn => btn.addEventListe
 
 const ALL_TEST_KEYS = ['latency_cn', 'latency_intl', 'latency_custom', 'route', 'speedtest', 'ipquality', 'bgp', 'block', 'benchmark'];
 const TRAFFIC_MODE_SHORT = { sum: '总和', max: '双向', out: '单向出站' };
+const MB_BYTES = 1024 ** 2;
 const GB_BYTES = 1024 ** 3;
 const TB_BYTES = 1024 ** 4;
 
@@ -859,7 +860,8 @@ function parseTrafficUsedBytes(prefix) {
   const num = Number(raw);
   if (!Number.isFinite(num) || num < 0) return NaN;
   if (num === 0) return 0;
-  const unit = $(prefix + '-traffic-used-unit')?.value === 'TB' ? TB_BYTES : GB_BYTES;
+  const uVal = $(prefix + '-traffic-used-unit')?.value;
+  const unit = uVal === 'TB' ? TB_BYTES : (uVal === 'MB' ? MB_BYTES : GB_BYTES);
   return Math.round(num * unit);
 }
 function syncTrafficComboState(prefix) {
@@ -2711,7 +2713,7 @@ function patchNodeQuota(metaRow, n) {
     metaRow.append(btn);
   }
   btn.className = 'quota-tag' + (qt.exhausted ? ' is-exhausted' : (qt.warn_reached ? ' is-warn' : ''));
-  const usage = `${ovFmtBytes(qt.used_bytes || 0)}/${ovFmtBytes(qt.limit_bytes || 0)}`;
+  const usage = `${fmtQuotaBytes(qt.used_bytes || 0)}/${fmtQuotaBytes(qt.limit_bytes || 0)}`;
   btn.textContent = qt.exhausted ? `🛑 流量耗尽已停测 (${usage})`
     : `流量 ${Math.min(999, Math.round(Number(qt.usage_pct || 0)))}% · ${usage}`;
   btn.title = `${TRAFFIC_MODE_SHORT[qt.mode] || '总和'}计费${qt.next_reset ? ` · 下次重置 ${qt.next_reset}` : ''}（点击查看该机器每日流量账单）`;
