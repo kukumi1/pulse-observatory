@@ -809,6 +809,113 @@
             </div>
           </div>
         </section>
+        <section class="panel acc-mcp-panel panel-collapsible" id="acc-mcp-panel" data-collapse-panel="acc_mcp">
+          <div class="panel-head">
+            <div class="panel-head-title" data-panel-toggle="acc_mcp">
+              <div class="acc-mcp-title-row">
+                <h2>MCP 智能接入</h2>
+                <span class="acc-role-tag">Streamable HTTP + stdio</span>
+              </div>
+              <p class="muted" id="acc-mcp-sub" aria-live="polite">为 Antigravity、Claude Code、Codex、Cursor 签发独立权限密钥，直连探针监控选机、多跳转发编排与受控节点 SSH 排查。</p>
+            </div>
+            <div class="head-actions">
+              <button type="button" class="btn panel-toggle-btn" data-panel-toggle="acc_mcp" aria-expanded="true" aria-controls="panel-body-acc_mcp"><span>收起</span><i class="panel-chevron" aria-hidden="true"></i></button>
+            </div>
+          </div>
+          <div class="panel-body acc-mcp-body" id="panel-body-acc_mcp">
+            <div class="acc-mcp-endpoint-bar">
+              <div class="acc-mcp-ep-main">
+                <span class="acc-mcp-ep-label">远程 HTTP MCP 端点</span>
+                <code id="acc-mcp-http-url" class="acc-mcp-ep-code" tabindex="0">/api/admin/mcp</code>
+                <button type="button" id="acc-mcp-copy-url" class="btn small">复制地址</button>
+              </div>
+              <div class="acc-mcp-kpis" id="acc-mcp-kpis">
+                <span class="acc-mcp-kpi">启用密钥 <strong id="acc-mcp-stat-enabled">0</strong> / <span id="acc-mcp-stat-total">0</span></span>
+                <span class="acc-mcp-kpi">允许 SSH <strong id="acc-mcp-stat-ssh">0</strong></span>
+                <span class="acc-mcp-kpi">累计调用 <strong id="acc-mcp-stat-calls">0</strong> 次</span>
+                <span class="acc-mcp-kpi">最近活跃 <strong id="acc-mcp-stat-last">—</strong></span>
+              </div>
+            </div>
+            <div id="acc-mcp-ssh-unavail" class="acc-mcp-note" role="status" hidden>
+              当前实例未启用内置转发子引擎，节点远程 SSH 执行（<code>pulse_ssh_exec</code>）依赖转发引擎加密保存的节点 SSH 凭据；探针监控与智能选机诊断工具仍可正常使用。
+            </div>
+            <form id="acc-mcp-create-form" class="acc-mcp-create-bar">
+              <label class="field acc-mcp-name-field">
+                <span>密钥备注名称</span>
+                <input id="acc-mcp-name" name="name" type="text" required maxlength="64" placeholder="如：Claude Code 主力运维 / Cursor 只读选机" autocomplete="off">
+              </label>
+              <div class="field acc-mcp-scope-field">
+                <span>操作权限</span>
+                <div class="ov-seg" id="acc-mcp-scope-seg" role="group" aria-label="新建 MCP 密钥操作权限">
+                  <button type="button" class="ov-seg-btn on" data-mcp-new-scope="read" aria-pressed="true">只读监控</button>
+                  <button type="button" class="ov-seg-btn" data-mcp-new-scope="write" aria-pressed="false">读写编排</button>
+                </div>
+              </div>
+              <div class="field acc-mcp-ssh-field">
+                <span>节点终端权限</span>
+                <label class="blk-sw acc-mcp-ssh-sw">
+                  <input id="acc-mcp-allow-ssh" type="checkbox">
+                  <span>允许节点 SSH</span>
+                </label>
+              </div>
+              <div class="acc-mcp-create-act">
+                <button id="acc-mcp-create-btn" class="btn primary" type="submit">＋ 生成密钥</button>
+              </div>
+            </form>
+            <p id="acc-mcp-error" class="error-note" role="alert" hidden></p>
+            <div id="acc-mcp-secret-box" class="acc-secret-box acc-mcp-secret" hidden>
+              <div class="acc-secret-head">
+                <strong id="acc-mcp-secret-title">新 MCP 密钥已生效（仅此一次明文展示，请立即复制保存，已自动填入下方客户端配置）</strong>
+                <button type="button" id="acc-mcp-secret-hide" class="btn small">隐藏</button>
+              </div>
+              <div class="acc-secret-row">
+                <code id="acc-mcp-secret-output" tabindex="0"></code>
+                <button type="button" id="acc-mcp-secret-copy" class="btn small primary">复制密钥</button>
+              </div>
+            </div>
+            <div id="acc-mcp-tokens-list" class="acc-mcp-list" aria-live="polite"></div>
+            <div class="acc-mcp-cfg-card">
+              <div class="acc-mcp-cfg-head">
+                <div class="acc-mcp-cfg-copy">
+                  <h3>四大 AI 客户端现成配置</h3>
+                  <p class="muted" id="acc-mcp-cfg-hint">生成新密钥后将自动填入完整明文；使用已有密钥时请将 <code>&lt;YOUR_PMCP_TOKEN&gt;</code> 替换为您保存的密钥。</p>
+                </div>
+                <div class="ov-seg" id="acc-mcp-transport-seg" role="group" aria-label="MCP 连接传输方式">
+                  <button type="button" class="ov-seg-btn on" data-mcp-transport="http" aria-pressed="true">远程 HTTP（推荐）</button>
+                  <button type="button" class="ov-seg-btn" data-mcp-transport="stdio" aria-pressed="false">本地 stdio 桥接</button>
+                </div>
+              </div>
+              <div id="acc-mcp-stdio-bar" class="acc-mcp-stdio-bar" hidden>
+                <div class="acc-mcp-stdio-copy">
+                  <strong>零依赖单文件本地桥接脚本 <code>pulse_mcp_stdio.py</code></strong>
+                  <span>仅依赖本机 Python 3 标准库，将标准输入输出 JSON-RPC 无缝桥接至远程加密端点。</span>
+                </div>
+                <div class="acc-mcp-stdio-acts">
+                  <button type="button" id="acc-mcp-dl-stdio" class="btn small">⬇ 下载 pulse_mcp_stdio.py</button>
+                  <button type="button" id="acc-mcp-copy-curl" class="btn small">复制 curl 下载命令</button>
+                </div>
+              </div>
+              <div class="enroll-tabs acc-mcp-client-tabs" role="tablist" aria-label="AI 客户端配置模板">
+                <button type="button" role="tab" class="enroll-tab is-active" data-mcp-client="antigravity" aria-selected="true">Antigravity</button>
+                <button type="button" role="tab" class="enroll-tab" data-mcp-client="claude" aria-selected="false">Claude Code</button>
+                <button type="button" role="tab" class="enroll-tab" data-mcp-client="codex" aria-selected="false">Codex</button>
+                <button type="button" role="tab" class="enroll-tab" data-mcp-client="cursor" aria-selected="false">Cursor</button>
+              </div>
+              <div class="term-card acc-mcp-term">
+                <div class="term-head">
+                  <div class="term-title">
+                    <span class="term-dots" aria-hidden="true"><i class="d-r"></i><i class="d-y"></i><i class="d-g"></i></span>
+                    <span id="acc-mcp-cfg-file">~/.gemini/antigravity/mcp_config.json</span>
+                  </div>
+                  <button id="acc-mcp-copy-cfg" class="term-copy" type="button">复制配置</button>
+                </div>
+                <div class="term-body">
+                  <pre id="acc-mcp-cfg-code" class="term-code acc-mcp-pre" tabindex="0"></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
         <div class="acc-grid">
           <section class="panel acc-card">
             <div class="panel-head">

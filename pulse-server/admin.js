@@ -56,7 +56,9 @@ const ui = {
   nodeSort: { mode: 'auto', by: 'group_region', dir: 'asc' }, nodeSortRun: 0, nodeDragId: null,
   latestAgentVersion: '', selectedNodes: new Set(), onlyOutdatedFilter: false, upgradeNodeIds: [], upgradeTab: 'system',
   alertData: null, alertClearTgToken: false, alertClearWhSecret: false, backupData: null, systemRun: 0,
-  account: null, accountSessions: [], resetCommand: ''
+  account: null, accountSessions: [], resetCommand: '',
+  mcpData: null, mcpNewScope: 'read', mcpTransport: 'http', mcpClient: 'antigravity',
+  mcpCreatedPlainToken: '', mcpCreatedTokenId: null, mcpRevokeConfirmId: null, mcpRevokeTimer: 0
 };
 const statusNames = new Map([['pending', '等待心跳'], ['online', '在线'], ['offline', '离线']]);
 const pageText = {
@@ -80,7 +82,8 @@ const actionNames = new Map([
   ['edit','编辑机器'], ['node.edit','编辑机器'], ['node_edit','编辑机器'], ['node_sort','调整机器排序'], ['batch_publish','批量发布机器'], ['batch_unpublish','批量下架机器'], ['batch_group','批量修改分组'], ['publish','发布机器'], ['node.publish','发布机器'], ['node_publish','发布机器'],
   ['unpublish','下架机器'], ['node.unpublish','下架机器'], ['node_unpublish','下架机器'], ['revoke','撤销凭据'], ['node.revoke','撤销凭据'], ['node_revoke','撤销凭据'],
   ['enrollment','生成注册令牌'], ['node.enrollment','生成注册令牌'], ['node_enrollment','生成注册令牌'], ['enroll','Agent 注册'], ['agent_enrolled','Agent 已注册'], ['auto_renew','自动续费顺延'], ['delete','删除机器'], ['bgp_trigger','触发 BGP 刷新'], ['report_bgp','查询 BGP 快照'], ['report_ipquality','更新 IP 质量报告'], ['report_trace','导入回程路由'], ['target_create','新增观测端点'], ['target_edit','编辑观测端点'], ['target_delete','删除观测端点'], ['node_custom_targets','调整机器自定义延迟任务'], ['node_overview_latency','设置概览延迟展示'], ['target_sync_zstatic','同步 Zstatic 全国三网'], ['target_sync_intl','同步国际端点'], ['speedtest_trigger','触发单线程测速'], ['speed_config_save','保存测速配置'], ['ipquality_trigger','触发 IP 质量检测'], ['ipquality_config_save','保存 IP 质量配置'], ['benchmark_trigger','触发硬件基准跑分'], ['route_trigger','触发路由追踪'], ['route_config_save','保存路由配置'], ['block_trigger','触发 IP 封锁检测'], ['block_config_save','保存封锁检测配置'], ['task_schedule','创建定时预约任务'], ['task_cancel','取消定时预约任务'], ['scheduled_ipquality_dispatch','定时下发 IP 质量检测'], ['scheduled_speedtest_dispatch','定时下发单线程测速'], ['scheduled_route_dispatch','定时下发路由追踪'], ['scheduled_block_dispatch','定时下发 IP 封锁检测'],
-  ['alert_config_save','保存告警配置'], ['backup_config_save','保存备份策略'], ['backup_create','创建本地快照'], ['backup_delete','删除本地快照'], ['backup_export_db','导出数据库热备'], ['backup_export_config','导出 JSON 配置包']
+  ['alert_config_save','保存告警配置'], ['backup_config_save','保存备份策略'], ['backup_create','创建本地快照'], ['backup_delete','删除本地快照'], ['backup_export_db','导出数据库热备'], ['backup_export_config','导出 JSON 配置包'],
+  ['mcp_token_create','创建 MCP 密钥'], ['mcp_token_update','更新 MCP 密钥'], ['mcp_token_revoke','吊销 MCP 密钥'], ['mcp_auth_failed','MCP 鉴权失败'], ['mcp_tool_write','MCP 运维编排'], ['mcp_ssh_exec','MCP 节点 SSH'], ['mcp_ssh_blocked','拦截高危 SSH']
 ]);
 const fields = ['name', 'location', 'provider', 'group_name', 'specs', 'price'];
 const text = value => typeof value === 'string' ? value.trim() : '';
@@ -1264,16 +1267,21 @@ function showLogin(message = '') {
   clearPendingRefresh();
   stopOverviewPolling();
   clearBlockPollTimers();
-  ui.nodes = []; ui.targets = []; ui.targetsLoaded = false; ui.scheduledTasks = []; ui.pendingCounts = { ipquality: 0, speedtest: 0, route: 0, block: 0 }; ui.editingTarget = null; ui.origin = ''; ui.loaded = false; ui.editing = null; ui.revoke = null; ui.overviewData = null; ui.ovGroup = 'all'; ui.ovBwModel = null; ui.blockOverview = null; ui.blockFilter = 'all'; ui.blockDraftTargets = []; ui.blockDetailNodeId = null; ui.nodeSort = { mode: 'auto', by: 'group_region', dir: 'asc' }; ui.nodeDragId = null; ui.latestAgentVersion = ''; ui.selectedNodes.clear(); ui.onlyOutdatedFilter = false; ui.upgradeNodeIds = []; ui.alertData = null; ui.backupData = null; ui.account = null; ui.accountSessions = [];
+  clearTimeout(ui.mcpRevokeTimer);
+  ui.nodes = []; ui.targets = []; ui.targetsLoaded = false; ui.scheduledTasks = []; ui.pendingCounts = { ipquality: 0, speedtest: 0, route: 0, block: 0 }; ui.editingTarget = null; ui.origin = ''; ui.loaded = false; ui.editing = null; ui.revoke = null; ui.overviewData = null; ui.ovGroup = 'all'; ui.ovBwModel = null; ui.blockOverview = null; ui.blockFilter = 'all'; ui.blockDraftTargets = []; ui.blockDetailNodeId = null; ui.nodeSort = { mode: 'auto', by: 'group_region', dir: 'asc' }; ui.nodeDragId = null; ui.latestAgentVersion = ''; ui.selectedNodes.clear(); ui.onlyOutdatedFilter = false; ui.upgradeNodeIds = []; ui.alertData = null; ui.backupData = null; ui.account = null; ui.accountSessions = []; ui.mcpData = null; ui.mcpNewScope = 'read'; ui.mcpTransport = 'http'; ui.mcpClient = 'antigravity'; ui.mcpCreatedPlainToken = ''; ui.mcpCreatedTokenId = null; ui.mcpRevokeConfirmId = null; ui.mcpRevokeTimer = 0;
   NodeActionMenu.close(false);
   updateSidebarStats();
   updateAccountSidebar();
   for (const id of ['node-dialog','confirm-dialog','enroll-dialog','history-dialog','traffic-ledger-dialog','uninstall-dialog','report-dialog','target-dialog','task-run-dialog','custom-task-dialog','block-detail-dialog','block-targets-dialog','forgot-dialog','batch-group-dialog','agent-upgrade-dialog']) close(id);
-  for (const id of ['node-rows','target-rows','block-rows','audit-rows','history-body','ledger-summary-strip','ledger-nodes-list','ledger-daily-rows','enroll-node-select','group-options','sched-queue-list','task-dialog-queue','task-node-grid','ov-group-bar','ov-kpi-grid','ov-load-chart','ov-bw-chart','ov-traffic-list','ov-region-box','acc-sessions-list','alert-logs-rows','backup-list-rows']) $(id)?.replaceChildren();
+  for (const id of ['node-rows','target-rows','block-rows','audit-rows','history-body','ledger-summary-strip','ledger-nodes-list','ledger-daily-rows','enroll-node-select','group-options','sched-queue-list','task-dialog-queue','task-node-grid','ov-group-bar','ov-kpi-grid','ov-load-chart','ov-bw-chart','ov-traffic-list','ov-region-box','acc-sessions-list','acc-mcp-tokens-list','alert-logs-rows','backup-list-rows']) $(id)?.replaceChildren();
   if ($('sched-queue-panel')) $('sched-queue-panel').hidden = true;
   if ($('acc-reset-result')) $('acc-reset-result').hidden = true;
   if ($('acc-reset-output')) $('acc-reset-output').textContent = '';
-  for (const fId of ['acc-profile-form','acc-password-form','acc-reset-form','acc-branding-form']) $(fId)?.reset();
+  if ($('acc-mcp-secret-box')) $('acc-mcp-secret-box').hidden = true;
+  if ($('acc-mcp-secret-output')) $('acc-mcp-secret-output').textContent = '';
+  if ($('acc-mcp-cfg-code')) $('acc-mcp-cfg-code').textContent = '';
+  if ($('acc-mcp-error')) { $('acc-mcp-error').hidden = true; $('acc-mcp-error').textContent = ''; }
+  for (const fId of ['acc-profile-form','acc-password-form','acc-reset-form','acc-branding-form','acc-mcp-create-form']) $(fId)?.reset();
   $('node-form').reset(); $('history-info').textContent = ''; $('history-status').textContent = ''; $('confirm-text').textContent='';
   $('node-search').value = ''; $('group-filter').value = 'all'; $('status-filter').value = 'all'; $('publication-filter').value = 'all';
   eraseRegistration();
@@ -2952,19 +2960,21 @@ async function loadNodes() {
 }
 const AUDIT_SECURITY_ACTIONS = new Set([
   'login', 'login_failed', 'logout', 'admin_init', 'admin_profile_update',
-  'admin_password_change', 'admin_password_reset', 'admin_password_reset_cli', 'admin_sessions_revoke'
+  'admin_password_change', 'admin_password_reset', 'admin_password_reset_cli', 'admin_sessions_revoke',
+  'mcp_token_create', 'mcp_token_update', 'mcp_token_revoke', 'mcp_auth_failed', 'mcp_ssh_exec', 'mcp_ssh_blocked'
 ]);
 const AUDIT_SYSTEM_ACTIONS = new Set([
   'alert_config_save', 'backup_config_save', 'backup_create', 'backup_delete',
-  'backup_export_db', 'backup_export_config'
+  'backup_export_db', 'backup_export_config', 'mcp_tool_write'
 ]);
 const AUDIT_WARN_ACTIONS = new Set([
   'login_failed', 'delete', 'revoke', 'node.revoke', 'node_revoke',
-  'target_delete', 'backup_delete', 'unpublish', 'node.unpublish', 'node_unpublish', 'batch_unpublish'
+  'target_delete', 'backup_delete', 'unpublish', 'node.unpublish', 'node_unpublish', 'batch_unpublish',
+  'mcp_token_revoke', 'mcp_auth_failed', 'mcp_ssh_blocked'
 ]);
 const AUDIT_GOOD_ACTIONS = new Set([
   'login', 'create', 'node.create', 'node_create', 'publish', 'node.publish', 'node_publish',
-  'batch_publish', 'agent_enrolled', 'enroll', 'auto_renew', 'backup_create'
+  'batch_publish', 'agent_enrolled', 'enroll', 'auto_renew', 'backup_create', 'mcp_token_create'
 ]);
 function auditCategoryOf(action) {
   const act = text(action);
@@ -4232,8 +4242,8 @@ document.querySelectorAll('[data-enroll-tab]').forEach(btn => btn.addEventListen
   setEnrollTab(mode);
   if (mode === 'new' && !$('install-command').textContent) generateNewCommand();
 }));
-/* 默认展开自定义延迟任务、IP 质量与探针告警，其余面板按本机偏好恢复。 */
-const panelCollapseDefaults = { custom_latency: false, ipq: false, speed: true, route: true, latency: true, sys_alert: false, flux_alert: true, flux_audit: true, sys_backup: true };
+/* 默认展开自定义延迟任务、IP 质量、探针告警与 MCP 智能接入，其余面板按本机偏好恢复。 */
+const panelCollapseDefaults = { custom_latency: false, ipq: false, speed: true, route: true, latency: true, sys_alert: false, flux_alert: true, flux_audit: true, sys_backup: true, acc_mcp: false };
 let panelCollapseState = { ...panelCollapseDefaults };
 try {
   const saved = JSON.parse(localStorage.getItem('pulse.admin.collapsed') || 'null');
@@ -6887,16 +6897,260 @@ function renderBranding(branding) {
   if ($('acc-branding-error')) { $('acc-branding-error').hidden = true; $('acc-branding-error').textContent = ''; }
 }
 
+function mcpResolvedEndpoints() {
+  const ep = ui.mcpData?.endpoints || {};
+  const fallbackOrigin = window.location.origin;
+  return {
+    httpUrl: text(ep.http_url) || `${fallbackOrigin}/api/admin/mcp`,
+    aliasHttpUrl: text(ep.alias_http_url) || `${fallbackOrigin}/api/mcp`,
+    stdioDownloadUrl: text(ep.stdio_download_url) || `${fallbackOrigin}/api/admin/mcp/stdio.py`,
+  };
+}
+
+function buildMcpClientSnippet(client, transport, httpUrl, tokenVal) {
+  const stdioScript = '/path/to/pulse_mcp_stdio.py';
+  if (client === 'claude') {
+    if (transport === 'stdio') {
+      return {
+        label: 'Terminal · Claude Code CLI (stdio)',
+        code: `claude mcp add --transport stdio pulse-observatory --env PULSE_MCP_URL="${httpUrl}" --env PULSE_MCP_TOKEN="${tokenVal}" -- python3 ${stdioScript}`,
+      };
+    }
+    return {
+      label: 'Terminal · Claude Code CLI (HTTP)',
+      code: `claude mcp add --transport http pulse-observatory "${httpUrl}" --header "Authorization: Bearer ${tokenVal}"`,
+    };
+  }
+  if (client === 'codex') {
+    if (transport === 'stdio') {
+      return {
+        label: '~/.codex/config.toml',
+        code: [
+          '[mcp_servers.pulse-observatory]',
+          'command = "python3"',
+          `args = ["${stdioScript}"]`,
+          '',
+          '[mcp_servers.pulse-observatory.env]',
+          `PULSE_MCP_URL = "${httpUrl}"`,
+          `PULSE_MCP_TOKEN = "${tokenVal}"`,
+        ].join('\n'),
+      };
+    }
+    return {
+      label: '~/.codex/config.toml',
+      code: [
+        '[mcp_servers.pulse-observatory]',
+        `url = "${httpUrl}"`,
+        `http_headers = { "Authorization" = "Bearer ${tokenVal}" }`,
+      ].join('\n'),
+    };
+  }
+  if (client === 'cursor') {
+    if (transport === 'stdio') {
+      return {
+        label: '~/.cursor/mcp.json',
+        code: JSON.stringify({
+          mcpServers: {
+            'pulse-observatory': {
+              command: 'python3',
+              args: [stdioScript],
+              env: { PULSE_MCP_URL: httpUrl, PULSE_MCP_TOKEN: tokenVal },
+            },
+          },
+        }, null, 2),
+      };
+    }
+    return {
+      label: '~/.cursor/mcp.json',
+      code: JSON.stringify({
+        mcpServers: {
+          'pulse-observatory': {
+            url: httpUrl,
+            headers: { Authorization: `Bearer ${tokenVal}` },
+          },
+        },
+      }, null, 2),
+    };
+  }
+  if (transport === 'stdio') {
+    return {
+      label: '~/.gemini/antigravity/mcp_config.json',
+      code: JSON.stringify({
+        mcpServers: {
+          'pulse-observatory': {
+            command: 'python3',
+            args: [stdioScript],
+            env: { PULSE_MCP_URL: httpUrl, PULSE_MCP_TOKEN: tokenVal },
+          },
+        },
+      }, null, 2),
+    };
+  }
+  return {
+    label: '~/.gemini/antigravity/mcp_config.json',
+    code: JSON.stringify({
+      mcpServers: {
+        'pulse-observatory': {
+          serverUrl: httpUrl,
+          headers: { Authorization: `Bearer ${tokenVal}` },
+        },
+      },
+    }, null, 2),
+  };
+}
+
+function renderMcpClientConfig() {
+  const { httpUrl } = mcpResolvedEndpoints();
+  const hasPlain = Boolean(ui.mcpCreatedPlainToken);
+  const tok = hasPlain ? ui.mcpCreatedPlainToken : '<YOUR_PMCP_TOKEN>';
+  for (const btn of document.querySelectorAll('[data-mcp-transport]')) {
+    const active = btn.dataset.mcpTransport === ui.mcpTransport;
+    btn.classList.toggle('on', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+  for (const btn of document.querySelectorAll('[data-mcp-client]')) {
+    const active = btn.dataset.mcpClient === ui.mcpClient;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
+  }
+  if ($('acc-mcp-stdio-bar')) $('acc-mcp-stdio-bar').hidden = ui.mcpTransport !== 'stdio';
+  const hintEl = $('acc-mcp-cfg-hint');
+  if (hintEl) {
+    hintEl.classList.toggle('is-ready', hasPlain);
+    hintEl.textContent = hasPlain
+      ? '已自动填入上方刚签发的完整密钥（点击「隐藏」明文后将自动恢复为占位符）。'
+      : '生成新密钥后将自动填入完整明文；使用已有密钥时请将 <YOUR_PMCP_TOKEN> 替换为您保存的 pmcp_ 密钥。';
+  }
+  const snippet = buildMcpClientSnippet(ui.mcpClient, ui.mcpTransport, httpUrl, tok);
+  if ($('acc-mcp-cfg-file')) $('acc-mcp-cfg-file').textContent = snippet.label;
+  if ($('acc-mcp-cfg-code')) $('acc-mcp-cfg-code').textContent = snippet.code;
+}
+
+function renderMcpPanel() {
+  if (!$('acc-mcp-panel')) return;
+  const { httpUrl } = mcpResolvedEndpoints();
+  if ($('acc-mcp-http-url')) $('acc-mcp-http-url').textContent = httpUrl;
+  const tokens = Array.isArray(ui.mcpData?.tokens) ? ui.mcpData.tokens : [];
+  if (ui.mcpCreatedTokenId !== null && ui.mcpData && !tokens.some(t => t.id === ui.mcpCreatedTokenId)) {
+    ui.mcpCreatedPlainToken = '';
+    ui.mcpCreatedTokenId = null;
+  }
+  const rawStats = ui.mcpData?.stats;
+  const totalCount = Number.isFinite(rawStats?.total) ? rawStats.total : tokens.length;
+  const enabledCount = Number.isFinite(rawStats?.enabled) ? rawStats.enabled : tokens.filter(t => t.enabled).length;
+  const sshCount = Number.isFinite(rawStats?.ssh_enabled) ? rawStats.ssh_enabled : tokens.filter(t => t.enabled && t.allow_ssh).length;
+  const totalCalls = Number.isFinite(rawStats?.total_calls) ? rawStats.total_calls : tokens.reduce((acc, t) => acc + (Number(t.call_count) || 0), 0);
+  const latestUsed = rawStats?.last_used_at ?? tokens.reduce((mx, t) => (Number(t.last_used_at) > mx ? Number(t.last_used_at) : mx), 0);
+
+  if ($('acc-mcp-stat-enabled')) $('acc-mcp-stat-enabled').textContent = String(enabledCount);
+  if ($('acc-mcp-stat-total')) $('acc-mcp-stat-total').textContent = String(totalCount);
+  if ($('acc-mcp-stat-ssh')) $('acc-mcp-stat-ssh').textContent = String(sshCount);
+  if ($('acc-mcp-stat-calls')) $('acc-mcp-stat-calls').textContent = String(totalCalls);
+  if ($('acc-mcp-stat-last')) $('acc-mcp-stat-last').textContent = latestUsed ? time(latestUsed) : '—';
+
+  const sshAvailable = ui.mcpData ? ui.mcpData.ssh_available !== false : ui.fluxEnabled;
+  if ($('acc-mcp-ssh-unavail')) $('acc-mcp-ssh-unavail').hidden = sshAvailable;
+
+  for (const btn of document.querySelectorAll('[data-mcp-new-scope]')) {
+    const active = btn.dataset.mcpNewScope === ui.mcpNewScope;
+    btn.classList.toggle('on', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+
+  const hasPlain = Boolean(ui.mcpCreatedPlainToken);
+  if ($('acc-mcp-secret-box')) $('acc-mcp-secret-box').hidden = !hasPlain;
+  if ($('acc-mcp-secret-output')) $('acc-mcp-secret-output').textContent = ui.mcpCreatedPlainToken;
+
+  const list = $('acc-mcp-tokens-list');
+  if (list) {
+    list.replaceChildren();
+    if (!tokens.length) {
+      list.append(make('div', '暂未签发 MCP 接入密钥。在上方输入备注名称并点击「＋ 生成密钥」，即可一键复制四大 AI 客户端配置。', 'empty'));
+    } else {
+      const frag = document.createDocumentFragment();
+      for (const t of tokens) {
+        const isFresh = ui.mcpCreatedTokenId === t.id && hasPlain;
+        const item = make('div', undefined, 'acc-mcp-item' + (!t.enabled ? ' is-disabled' : '') + (isFresh ? ' is-fresh' : ''));
+        item.dataset.mcpTokenRow = String(t.id);
+
+        const main = make('div', undefined, 'acc-mcp-item-main');
+        const top = make('div', undefined, 'acc-mcp-item-top');
+        top.append(make('strong', text(t.name) || `密钥 #${t.id}`));
+        top.append(make('code', text(t.token_prefix) || 'pmcp_••••', 'acc-mcp-prefix'));
+        if (isFresh) top.append(make('span', '刚签发', 'acc-mcp-badge'));
+        if (!t.enabled) top.append(make('span', '已停用', 'acc-mcp-badge is-off'));
+
+        const meta = make('div', undefined, 'acc-mcp-item-meta');
+        meta.append(make('span', `调用 ${Number(t.call_count) || 0} 次`));
+        if (text(t.last_tool)) {
+          const toolWrap = make('span', '· 最近工具 ');
+          toolWrap.append(make('code', text(t.last_tool)));
+          meta.append(toolWrap);
+        }
+        const activeStr = t.last_used_at
+          ? `· 活跃于 ${time(t.last_used_at)}${text(t.last_used_ip) ? ` (${text(t.last_used_ip)})` : ''}`
+          : `· 创建于 ${time(t.created_at)}`;
+        meta.append(make('span', activeStr));
+        main.append(top, meta);
+
+        const ops = make('div', undefined, 'acc-mcp-item-ops');
+        const isWrite = t.scope === 'write';
+        const scopeBtn = make('button', isWrite ? '读写编排' : '只读监控', 'acc-mcp-pill ' + (isWrite ? 'is-write' : 'is-read'));
+        scopeBtn.type = 'button';
+        scopeBtn.dataset.mcpAct = 'toggle-scope';
+        scopeBtn.dataset.mcpId = String(t.id);
+        scopeBtn.title = isWrite ? '点击切换为只读监控权限' : '点击切换为读写编排权限';
+
+        const sshOn = Boolean(t.allow_ssh);
+        const sshBtn = make('button', sshOn ? '允许 SSH' : '禁止 SSH', 'acc-mcp-pill ' + (sshOn ? 'is-ssh-on' : 'is-ssh-off'));
+        sshBtn.type = 'button';
+        sshBtn.dataset.mcpAct = 'toggle-ssh';
+        sshBtn.dataset.mcpId = String(t.id);
+        sshBtn.title = sshOn ? '点击关闭节点远程 SSH 权限' : '点击开启节点远程 SSH 权限';
+
+        const enOn = Boolean(t.enabled);
+        const enBtn = make('button', enOn ? '已启用' : '已停用', 'acc-mcp-pill ' + (enOn ? 'is-enabled' : 'is-paused'));
+        enBtn.type = 'button';
+        enBtn.dataset.mcpAct = 'toggle-enabled';
+        enBtn.dataset.mcpId = String(t.id);
+        enBtn.title = enOn ? '点击立即停用该密钥' : '点击重新启用该密钥';
+
+        const confirming = ui.mcpRevokeConfirmId === t.id;
+        const revBtn = make('button', confirming ? '确认吊销' : '吊销', 'btn small danger-link acc-mcp-revoke-btn' + (confirming ? ' is-confirming' : ''));
+        revBtn.type = 'button';
+        revBtn.dataset.mcpAct = 'revoke';
+        revBtn.dataset.mcpId = String(t.id);
+
+        ops.append(scopeBtn, sshBtn, enBtn, revBtn);
+        item.append(main, ops);
+        frag.append(item);
+      }
+      list.append(frag);
+    }
+  }
+  renderMcpClientConfig();
+}
+
+async function loadMcpTokens() {
+  const res = await api('/api/admin/mcp/tokens');
+  ui.mcpData = res;
+  renderMcpPanel();
+  return res;
+}
+
 async function loadAccount() {
-  const [data, brandRes] = await Promise.all([
+  const [data, brandRes, mcpRes] = await Promise.all([
     api('/api/admin/account'),
     api('/api/admin/branding').catch(() => null),
+    api('/api/admin/mcp/tokens').catch(() => null),
   ]);
   if (data.account) ui.account = data.account;
   ui.accountSessions = Array.isArray(data.sessions) ? data.sessions : [];
   if (text(data.reset_command)) ui.resetCommand = text(data.reset_command);
   renderAccount();
   if (brandRes?.branding) renderBranding(brandRes.branding);
+  if (mcpRes) ui.mcpData = mcpRes;
+  renderMcpPanel();
 }
 
 $('acc-branding-form')?.addEventListener('submit', e => {
@@ -7028,6 +7282,159 @@ $('acc-logout-btn')?.addEventListener('click', e => busy(e.currentTarget, async 
   showLogin();
   tell('已退出登录。');
 }));
+
+document.querySelectorAll('[data-mcp-new-scope]').forEach(btn => btn.addEventListener('click', () => {
+  const scope = btn.dataset.mcpNewScope === 'write' ? 'write' : 'read';
+  if (ui.mcpNewScope === scope) return;
+  ui.mcpNewScope = scope;
+  renderMcpPanel();
+}));
+
+document.querySelectorAll('[data-mcp-transport]').forEach(btn => btn.addEventListener('click', () => {
+  const mode = btn.dataset.mcpTransport === 'stdio' ? 'stdio' : 'http';
+  if (ui.mcpTransport === mode) return;
+  ui.mcpTransport = mode;
+  renderMcpClientConfig();
+}));
+
+document.querySelectorAll('[data-mcp-client]').forEach(btn => btn.addEventListener('click', () => {
+  const client = text(btn.dataset.mcpClient) || 'antigravity';
+  if (ui.mcpClient === client) return;
+  ui.mcpClient = client;
+  renderMcpClientConfig();
+}));
+
+$('acc-mcp-copy-url')?.addEventListener('click', async e => {
+  const btn = e.currentTarget;
+  const { httpUrl } = mcpResolvedEndpoints();
+  await copyElement($('acc-mcp-http-url'), httpUrl, '远程 HTTP MCP 端点地址已复制。');
+  flashCopied(btn, '复制地址');
+});
+
+$('acc-mcp-secret-copy')?.addEventListener('click', async e => {
+  const btn = e.currentTarget;
+  const val = text($('acc-mcp-secret-output')?.textContent);
+  if (!val) return;
+  await copyElement($('acc-mcp-secret-output'), val, 'MCP 明文密钥已复制。');
+  flashCopied(btn, '复制密钥');
+});
+
+$('acc-mcp-secret-hide')?.addEventListener('click', () => {
+  ui.mcpCreatedPlainToken = '';
+  ui.mcpCreatedTokenId = null;
+  renderMcpPanel();
+});
+
+$('acc-mcp-dl-stdio')?.addEventListener('click', e => busy(e.currentTarget, async () => {
+  await downloadAdminFile('/api/admin/mcp/stdio.py', 'pulse_mcp_stdio.py');
+  tell('已开始下载 pulse_mcp_stdio.py 本地桥接脚本。');
+}));
+
+$('acc-mcp-copy-curl')?.addEventListener('click', async e => {
+  const btn = e.currentTarget;
+  const { stdioDownloadUrl } = mcpResolvedEndpoints();
+  const tok = ui.mcpCreatedPlainToken || '<YOUR_PMCP_TOKEN>';
+  const cmd = `curl -fsSL -H "Authorization: Bearer ${tok}" "${stdioDownloadUrl}" -o pulse_mcp_stdio.py`;
+  await copyElement($('acc-mcp-cfg-code'), cmd, 'stdio 桥接脚本 curl 下载命令已复制。');
+  flashCopied(btn, '复制 curl 下载命令');
+});
+
+$('acc-mcp-copy-cfg')?.addEventListener('click', async e => {
+  const btn = e.currentTarget;
+  const code = $('acc-mcp-cfg-code')?.textContent || '';
+  if (!code) return;
+  await copyElement($('acc-mcp-cfg-code'), code, 'AI 客户端 MCP 配置已复制。');
+  flashCopied(btn, '复制配置');
+});
+
+$('acc-mcp-create-form')?.addEventListener('submit', e => {
+  e.preventDefault();
+  busy($('acc-mcp-create-btn'), async () => {
+    empty($('acc-mcp-error'), '');
+    const name = ($('acc-mcp-name')?.value || '').trim();
+    if (!name) {
+      empty($('acc-mcp-error'), '请填写密钥备注名称。');
+      $('acc-mcp-name')?.focus();
+      return;
+    }
+    const payload = {
+      name,
+      scope: ui.mcpNewScope === 'write' ? 'write' : 'read',
+      allow_ssh: Boolean($('acc-mcp-allow-ssh')?.checked),
+    };
+    try {
+      const res = await api('/api/admin/mcp/tokens', { body: payload });
+      ui.mcpCreatedPlainToken = text(res.token);
+      ui.mcpCreatedTokenId = integer(res.item?.id) ? res.item.id : null;
+      if ($('acc-mcp-name')) $('acc-mcp-name').value = '';
+      if ($('acc-mcp-allow-ssh')) $('acc-mcp-allow-ssh').checked = false;
+      await loadMcpTokens();
+      tell('MCP 接入密钥已签发，请立即复制保存（已自动填入下方客户端配置）。');
+    } catch (err) {
+      empty($('acc-mcp-error'), err?.message || '签发 MCP 密钥失败。');
+    }
+  });
+});
+
+$('acc-mcp-tokens-list')?.addEventListener('click', e => {
+  const btn = e.target.closest('[data-mcp-act]');
+  if (!btn) return;
+  const act = btn.dataset.mcpAct;
+  const id = Number(btn.dataset.mcpId);
+  if (!integer(id)) return;
+  const tokens = Array.isArray(ui.mcpData?.tokens) ? ui.mcpData.tokens : [];
+  const item = tokens.find(t => t.id === id);
+  if (!item) return;
+
+  if (act === 'revoke') {
+    if (ui.mcpRevokeConfirmId !== id) {
+      clearTimeout(ui.mcpRevokeTimer);
+      ui.mcpRevokeConfirmId = id;
+      renderMcpPanel();
+      ui.mcpRevokeTimer = setTimeout(() => {
+        if (ui.mcpRevokeConfirmId === id) {
+          ui.mcpRevokeConfirmId = null;
+          renderMcpPanel();
+        }
+      }, 3500);
+      return;
+    }
+    clearTimeout(ui.mcpRevokeTimer);
+    ui.mcpRevokeConfirmId = null;
+    busy(btn, async () => {
+      await api(`/api/admin/mcp/tokens/${id}/delete`, { body: {} });
+      if (ui.mcpCreatedTokenId === id) {
+        ui.mcpCreatedPlainToken = '';
+        ui.mcpCreatedTokenId = null;
+      }
+      await loadMcpTokens();
+      tell(`密钥「${item.name}」已永久吊销。`);
+    });
+    return;
+  }
+
+  let patch = null;
+  let msg = '';
+  if (act === 'toggle-scope') {
+    const nextScope = item.scope === 'write' ? 'read' : 'write';
+    patch = { scope: nextScope };
+    msg = `密钥「${item.name}」已切换为${nextScope === 'write' ? '读写编排' : '只读监控'}权限。`;
+  } else if (act === 'toggle-ssh') {
+    const nextSsh = !item.allow_ssh;
+    patch = { allow_ssh: nextSsh };
+    msg = `密钥「${item.name}」已${nextSsh ? '开启' : '关闭'}节点远程 SSH 权限。`;
+  } else if (act === 'toggle-enabled') {
+    const nextEn = !item.enabled;
+    patch = { enabled: nextEn };
+    msg = `密钥「${item.name}」已${nextEn ? '恢复启用' : '停用并断开活跃会话'}。`;
+  }
+  if (!patch) return;
+  busy(btn, async () => {
+    await api(`/api/admin/mcp/tokens/${id}/update`, { body: patch });
+    await loadMcpTokens();
+    tell(msg);
+  });
+});
 
 // ── 机器列表自动 / 手动排序交互与拖拽持久化 ─────────────────────────────
 document.addEventListener('click', e => {

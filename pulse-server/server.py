@@ -15,8 +15,9 @@ from flux_bridge import (
 from flux_orchestrator import FluxRouteOrchestrator, ReservationTimeoutError
 from flux_proxy import (
     FluxCompanionServer, FluxTunnelTracker, handle_flux_proxy,
-    is_internal_bridge_path, resolve_flux_proxy_route,
+    is_internal_bridge_path, is_public_only_host, resolve_flux_proxy_route,
 )
+from mcp_server import MCP_NON_NODE_AUDIT_ACTIONS, McpRuntime, ensure_mcp_schema
 from alerts import (
     AlertDispatcher, TELEGRAM_API_BASE, TG_TOKEN_RE, evaluate_block_alerts,
     evaluate_periodic_alerts, evaluate_route_alerts, load_alert_config,
@@ -91,7 +92,7 @@ def _default_geo_country_lookup(ip_str: str) -> str:
     ):
         req = urllib.request.Request(
             url,
-            headers={'User-Agent': 'PulseObservatory/1.1', 'Accept': 'application/json'},
+            headers={'User-Agent': 'PulseObservatory/1.2', 'Accept': 'application/json'},
         )
         try:
             with urllib.request.urlopen(req, timeout=2.5) as resp:
@@ -338,7 +339,7 @@ BUCKET_SECONDS = 300
 OBS_BUCKET_SECONDS = 60
 HISTORY_SECONDS = 90 * 86400
 
-_NON_NODE_AUDIT_ACTIONS = frozenset({'target_create', 'target_edit', 'target_delete'})
+_NON_NODE_AUDIT_ACTIONS = frozenset({'target_create', 'target_edit', 'target_delete'}) | MCP_NON_NODE_AUDIT_ACTIONS
 
 
 def _ensure_audit_columns(c: sqlite3.Connection) -> None:
@@ -1004,6 +1005,7 @@ class PulseServer(ThreadingHTTPServer):
             public_url=self.public_url,
             telegram_api_base=telegram_api_base,
         )
+        self.mcp_runtime = McpRuntime(self)
         if auto_seed_cn is None:
             env_seed = os.environ.get('PULSE_AUTO_SEED_CN', '').strip().lower()
             if env_seed in ('1', 'true', 'yes', 'on'):
@@ -1046,6 +1048,7 @@ class PulseServer(ThreadingHTTPServer):
             c.executescript(SCHEMA+ADMIN_SCHEMA+TRAFFIC_LEDGER_SCHEMA)
             c.execute('BEGIN IMMEDIATE')
             ensure_flux_bridge_schema(c)
+            ensure_mcp_schema(c)
             _ensure_audit_columns(c)
             sess_cols={r['name'] for r in c.execute('PRAGMA table_info(admin_sessions)')}
             if 'created_at' not in sess_cols: c.execute('ALTER TABLE admin_sessions ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0')
@@ -5121,8 +5124,21 @@ class Handler(BaseHTTPRequestHandler):
                     })
                 self.server.admin_event('observations_done', row['id'])
             return self.reply(200,{'ok':True,'accepted_latencies':len(latencies),'accepted_traces':len(traces)})
+        if path in ('/api/admin/mcp', '/api/mcp'):
+            if is_public_only_host(self):
+                raise Problem(404, '页面或接口不存在')
+            return self.pulse.mcp_runtime.handle_http(self)
+        if path == '/api/admin/mcp/stdio.py':
+            if is_public_only_host(self):
+                raise Problem(404, '页面或接口不存在')
+            return self.pulse.mcp_runtime.handle_stdio_download(self)
         if path in ('/api/admin/session','/api/admin/session/logout'): return self.sessions(path)
         if path.startswith('/api/admin/'):
+            if path == '/api/admin/mcp/tokens' or path.startswith('/api/admin/mcp/tokens/'):
+                if is_public_only_host(self):
+                    raise Problem(404, '页面或接口不存在')
+                self.admin_auth()
+                return self.pulse.mcp_runtime.handle_admin_tokens(self, path, method)
             self.admin_auth()
             if method == 'POST' and path == '/api/admin/flux/sso':
                 return self.flux_sso()

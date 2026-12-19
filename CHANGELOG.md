@@ -2,6 +2,14 @@
 
 All notable changes to **Pulse Observatory (心率跳动)** are documented in this file.
 
+## [1.2.0] - 2026-12-20
+
+### Added
+- **Native Streamable HTTP & Zero-Dependency `stdio` MCP Server (`mcp_server.py` + `pulse_mcp_stdio.py`)**: Built-in pure Python standard-library Model Context Protocol server supporting multi-version protocol negotiation (`2025-06-18` / `2025-03-26` / `2024-11-05`), stateful and stateless `Mcp-Session-Id` operation, dual-domain physical isolation (`404` on public dashboard hosts), zero-Caddy-reload remote endpoint `/api/admin/mcp` (plus `/api/mcp` alias), and a one-click downloadable single-file `pulse_mcp_stdio.py` local bridge for **Antigravity, Claude Code, Codex, and Cursor**.
+- **18 Full-Stack Observatory, Smart Selection & Forwarding Orchestration Tools**: Exposes read-only and read-write tools covering cluster health summaries, 9-dimension single-machine inspection, carrier/province/evening-peak latency analysis, return-path traceroutes, daily traffic ledger & billing-cycle calibration, multi-criteria smart VPS recommendation, instant diagnostic triggers, multi-hop `Realm` route creation/editing/toggling/instant deletion via `FluxRouteOrchestrator`, `sing-box` proxy node inspection/control, and 5-format client subscription management.
+- **Controlled Non-Interactive Node SSH Execution & Command Guardrails (`mcp_ssh.py`)**: Optional `pulse_ssh_exec` tool reuses the built-in forwarding engine's `AES-256-GCM` encrypted node credentials over loopback WebSSH with clean ANSI/echo stripping, deterministic exit-code framing, concurrency semaphores, and sliding-window truncation safety; enforces command-position high-risk guardrails (blocking destructive power/format/credential-tampering commands while allowing `last reboot`, `cat /etc/passwd`, `journalctl`, `mtr`, `ss`, etc.) with full security audit logging.
+- **Multi-Token MCP Access Panel in Personal Center (`个人中心 -> MCP 智能接入`)**: New zero-inline-style collapsible management panel supporting `pmcp_` high-entropy token issuance (storing only `SHA-256` hashes and masked prefixes with constant-time comparison and independent brute-force rate limiting), live per-token `只读监控` / `读写编排` and independent `允许节点 SSH` permission pills, call count / last-tool telemetry, instant disable/revocation, and ready-to-copy configurations for Antigravity, Claude Code, Codex, and Cursor across both remote HTTP and local `stdio` transports.
+
 ## [1.1.6] - 2026-12-19
 
 ### Improved

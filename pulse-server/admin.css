@@ -1270,3 +1270,105 @@ a{color:inherit}h1,h2,h3,p{margin:0}h1{font-size:clamp(22px,2.4vw,28px);font-wei
 .confirm-opt-check[hidden]{display:none!important}
 .confirm-opt-check input[type="checkbox"]{margin-top:2px}
 :root[data-theme="dark"] .confirm-opt-check{background:#131b18;border-color:#25332e}
+
+/* ── 个人中心 · MCP 智能接入面板 ── */
+.acc-mcp-title-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:2px}
+.acc-mcp-body{display:grid;gap:14px}
+.acc-mcp-endpoint-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:11px 14px;border-radius:12px;border:1px solid #cfe6dc;background:linear-gradient(180deg,#f5fbf8 0%,#eef8f3 100%)}
+.acc-mcp-ep-main{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;flex:1}
+.acc-mcp-ep-label{font-size:12px;font-weight:700;color:#115e46;white-space:nowrap}
+.acc-mcp-ep-code{padding:4px 9px;border-radius:8px;border:1px solid #bddfd0;background:#fff;color:#0e3d2e;font:650 12.5px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:break-all}
+.acc-mcp-kpis{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px;color:#476359;font-variant-numeric:tabular-nums}
+.acc-mcp-kpi strong{color:#10241d;font-weight:730}
+.acc-mcp-note{padding:10px 13px;border-radius:11px;border:1px solid #efd9aa;background:#fffaf0;color:#6e4915;font-size:12.5px;line-height:1.5}
+.acc-mcp-note[hidden]{display:none!important}
+.acc-mcp-note code{padding:1px 6px;border-radius:5px;background:rgba(180,116,20,.12);font:600 12px ui-monospace,SFMono-Regular,Consolas,monospace}
+.acc-mcp-create-bar{display:grid;grid-template-columns:minmax(200px,1.5fr) auto auto auto;gap:10px;align-items:end;padding:12px 14px;border-radius:13px;border:1px solid #e3ebe7;background:#fafcfb}
+.acc-mcp-scope-field .ov-seg{min-height:38px;align-items:center}
+.acc-mcp-ssh-sw{min-height:38px;padding:0 12px;justify-content:center}
+.acc-mcp-create-act{display:flex;align-items:center}
+.acc-mcp-create-act .btn{min-height:38px;white-space:nowrap}
+.acc-mcp-secret[hidden]{display:none!important}
+.acc-mcp-list{display:grid;gap:8px}
+.acc-mcp-item{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:11px 14px;border-radius:12px;border:1px solid #e3ebe7;background:#fff;transition:border-color .14s,background .14s}
+.acc-mcp-item:hover{border-color:#c9dcd3}
+.acc-mcp-item.is-fresh{border-color:#8dd7b8;background:#f3fbf7}
+.acc-mcp-item.is-disabled{background:#f7f9f8;border-color:#e6ece9;opacity:.76}
+.acc-mcp-item-main{display:grid;gap:4px;min-width:210px;flex:1}
+.acc-mcp-item-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.acc-mcp-item-top strong{font-size:13.5px;font-weight:720;color:#14211c}
+.acc-mcp-prefix{padding:2px 7px;border-radius:6px;border:1px solid #dce6e1;background:#f3f7f5;color:#2c463c;font:600 11.5px/1.35 ui-monospace,SFMono-Regular,Consolas,monospace}
+.acc-mcp-badge{padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:720;background:#0f7a5a;color:#fff}
+.acc-mcp-badge.is-off{background:#8b9b94;color:#fff}
+.acc-mcp-item-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:#687a73;font-variant-numeric:tabular-nums}
+.acc-mcp-item-meta code{font:600 11px ui-monospace,SFMono-Regular,Consolas,monospace;color:#1b5c46;background:#edf6f2;padding:1px 5px;border-radius:4px}
+.acc-mcp-item-ops{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.acc-mcp-pill{display:inline-flex;align-items:center;gap:4px;min-height:29px;padding:3px 10px;border-radius:999px;border:1px solid #d5e2dc;background:#f5f8f7;color:#334840;font-size:12px;font-weight:660;cursor:pointer;white-space:nowrap;transition:background .13s,border-color .13s,color .13s}
+.acc-mcp-pill:hover:not(:disabled){border-color:#9fc6b6;background:#ebf5f0}
+.acc-mcp-pill:disabled{opacity:.5;cursor:not-allowed}
+.acc-mcp-pill.is-read{background:#eef6fb;border-color:#c4deef;color:#145885}
+.acc-mcp-pill.is-read:hover:not(:disabled){background:#e2f0fa;border-color:#9dc8e6}
+.acc-mcp-pill.is-write{background:#ebf8f2;border-color:#adddc6;color:#0b684b}
+.acc-mcp-pill.is-write:hover:not(:disabled){background:#def4ea;border-color:#84cca9}
+.acc-mcp-pill.is-ssh-on{background:#fff6e8;border-color:#f0ce96;color:#93530b}
+.acc-mcp-pill.is-ssh-on:hover:not(:disabled){background:#feecd0;border-color:#e5b76b}
+.acc-mcp-pill.is-ssh-off{background:#f4f6f5;border-color:#dce3e0;color:#667871}
+.acc-mcp-pill.is-enabled{background:#edf9f3;border-color:#b8e3ce;color:#0d6b4e}
+.acc-mcp-pill.is-paused{background:#f2f4f3;border-color:#d6deda;color:#6b7c75}
+.acc-mcp-revoke-btn.is-confirming{background:#d93852!important;border-color:#d93852!important;color:#fff!important;font-weight:720}
+.acc-mcp-cfg-card{display:grid;gap:11px;padding:14px;border-radius:14px;border:1px solid #dfe9e4;background:#f9fbfa}
+.acc-mcp-cfg-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.acc-mcp-cfg-copy{display:grid;gap:3px;min-width:220px;flex:1}
+.acc-mcp-cfg-copy h3{margin:0;font-size:14.5px;font-weight:740;color:#14201b}
+.acc-mcp-cfg-copy p{font-size:12px}
+.acc-mcp-cfg-copy p.is-ready{color:#0d6e50;font-weight:620}
+.acc-mcp-cfg-copy code{font:600 11.5px ui-monospace,SFMono-Regular,Consolas,monospace;padding:1px 5px;border-radius:5px;background:#eaf0ed;color:#20362d}
+.acc-mcp-stdio-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:11px;border:1px solid #cde4d9;background:#eff9f4}
+.acc-mcp-stdio-bar[hidden]{display:none!important}
+.acc-mcp-stdio-copy{display:grid;gap:2px;min-width:200px;flex:1}
+.acc-mcp-stdio-copy strong{font-size:12.5px;color:#0e3f2f}
+.acc-mcp-stdio-copy span{font-size:11.5px;color:#46695c}
+.acc-mcp-stdio-copy code{font:600 11.5px ui-monospace,SFMono-Regular,Consolas,monospace;padding:1px 5px;border-radius:4px;background:rgba(15,122,90,.12);color:#0b563f}
+.acc-mcp-stdio-acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.acc-mcp-client-tabs{display:flex;gap:6px;flex-wrap:wrap}
+.acc-mcp-client-tabs .enroll-tab{flex:1 1 120px;text-align:center;line-height:1.4}
+.acc-mcp-pre{white-space:pre;overflow-x:auto;word-break:normal}
+@media (max-width:960px){
+  .acc-mcp-create-bar{grid-template-columns:1fr 1fr}
+  .acc-mcp-name-field{grid-column:1 / -1}
+  .acc-mcp-create-act{justify-content:flex-end}
+}
+@media (max-width:640px){
+  .acc-mcp-create-bar{grid-template-columns:1fr}
+  .acc-mcp-create-act .btn{width:100%}
+  .acc-mcp-client-tabs .enroll-tab{flex:1 1 calc(50% - 6px);padding:7px 8px;font-size:12px}
+}
+:root[data-theme="dark"] .acc-mcp-endpoint-bar{background:linear-gradient(180deg,rgba(16,185,129,.12) 0%,rgba(16,185,129,.07) 100%);border-color:rgba(52,211,153,.28)}
+:root[data-theme="dark"] .acc-mcp-ep-label{color:#6ee7b7}
+:root[data-theme="dark"] .acc-mcp-ep-code{background:#0d1412;border-color:#29443a;color:#d1fae5}
+:root[data-theme="dark"] .acc-mcp-kpis{color:#94a8a0}
+:root[data-theme="dark"] .acc-mcp-kpi strong{color:#edf4f0}
+:root[data-theme="dark"] .acc-mcp-note{background:rgba(245,158,11,.12);border-color:rgba(251,191,36,.32);color:#fde68a}
+:root[data-theme="dark"] .acc-mcp-note code{background:rgba(251,191,36,.16);color:#fef3c7}
+:root[data-theme="dark"] .acc-mcp-create-bar,:root[data-theme="dark"] .acc-mcp-cfg-card{background:#141c19;border-color:#25332e}
+:root[data-theme="dark"] .acc-mcp-item{background:#161f1c;border-color:#26342f}
+:root[data-theme="dark"] .acc-mcp-item:hover{border-color:#385248}
+:root[data-theme="dark"] .acc-mcp-item.is-fresh{background:rgba(16,185,129,.11);border-color:rgba(52,211,153,.38)}
+:root[data-theme="dark"] .acc-mcp-item.is-disabled{background:#121916;border-color:#202b27}
+:root[data-theme="dark"] .acc-mcp-item-top strong,:root[data-theme="dark"] .acc-mcp-cfg-copy h3{color:#edf4f0}
+:root[data-theme="dark"] .acc-mcp-prefix{background:#0f1513;border-color:#293832;color:#b7ccc3}
+:root[data-theme="dark"] .acc-mcp-badge{background:#10b981;color:#052417}
+:root[data-theme="dark"] .acc-mcp-badge.is-off{background:#33423c;color:#cbd5e1}
+:root[data-theme="dark"] .acc-mcp-item-meta{color:#8da199}
+:root[data-theme="dark"] .acc-mcp-item-meta code{background:rgba(16,185,129,.14);color:#6ee7b7}
+:root[data-theme="dark"] .acc-mcp-pill{background:#1a2420;border-color:#2c3c36;color:#c2d4cc}
+:root[data-theme="dark"] .acc-mcp-pill.is-read{background:rgba(56,189,248,.14);border-color:rgba(125,211,252,.3);color:#7dd3fc}
+:root[data-theme="dark"] .acc-mcp-pill.is-write,:root[data-theme="dark"] .acc-mcp-pill.is-enabled{background:rgba(16,185,129,.15);border-color:rgba(52,211,153,.32);color:#6ee7b7}
+:root[data-theme="dark"] .acc-mcp-pill.is-ssh-on{background:rgba(245,158,11,.15);border-color:rgba(251,191,36,.34);color:#fcd34d}
+:root[data-theme="dark"] .acc-mcp-pill.is-ssh-off,:root[data-theme="dark"] .acc-mcp-pill.is-paused{background:#18201d;border-color:#283530;color:#889b93}
+:root[data-theme="dark"] .acc-mcp-cfg-copy p.is-ready{color:#6ee7b7}
+:root[data-theme="dark"] .acc-mcp-cfg-copy code{background:#1d2824;color:#cde0d7}
+:root[data-theme="dark"] .acc-mcp-stdio-bar{background:rgba(16,185,129,.11);border-color:rgba(52,211,153,.28)}
+:root[data-theme="dark"] .acc-mcp-stdio-copy strong{color:#d1fae5}
+:root[data-theme="dark"] .acc-mcp-stdio-copy span{color:#9ec0b3}
+:root[data-theme="dark"] .acc-mcp-stdio-copy code{background:rgba(16,185,129,.18);color:#6ee7b7}

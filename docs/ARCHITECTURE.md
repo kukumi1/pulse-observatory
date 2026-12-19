@@ -8,6 +8,7 @@
                                 ┌────────────────────────────────────────────────────────┐
   访客浏览器 ── HTTPS (SSE) ───► │  Pulse Server (Python 3.11+ Stdlib, :8080 / :18080)    │
   管理员浏览器 ─ HTTPS / WSS ──► │   ├─ 1s 实时内存总线 · SSE 广播 · 延迟分层 Rollup         │
+  AI 客户端 ─── MCP (HTTP/stdio)►│   ├─ 原生 MCP Server (18 Tools · 细粒度密钥 · SSH 护栏)   │
   探针 Agent ── HTTPS POST ───► │   ├─ 公开白名单序列化 · 流量账本熔断 · 被动告警与双库热备   │
                                 │   └─ 单端口透明反向代理 (/fl/*, /sub/*, SSE, WebSocket)  │
                                 └──────────────┬───────────────────────────▲─────────────┘
@@ -40,6 +41,9 @@
 | `pulse-server/traffic_ledger.py` | Python 标准库 | 永久日度上下行流量账本、计费周期偏移结算与超额自动停测速熔断 |
 | `pulse-server/flux_bridge.py` | Python 标准库 | `127.0.0.1` 回环 `HMAC-SHA256` 签名客户端、SSO 会话签发、首账号自举与机器 `1:1` 绑定对齐 |
 | `pulse-server/flux_proxy.py` | Python 标准库 | 单端口 `/fl/*`、`/sub/*`、SSE 事件流与 WebSocket（Web 终端 / 审计 Agent）零缓冲透明代理 |
+| `pulse-server/mcp_server.py` | Python 标准库 | 原生 `Streamable HTTP` MCP 协议引擎、`pmcp_` 多密钥 `SHA-256` 常量时间鉴权与 18 个全栈监控/转发编排 Tools |
+| `pulse-server/mcp_ssh.py` | Python 标准库 | 基于回环 WebSSH 的受控节点非交互 PTY 命令执行、命令位置级高危护栏与流式输出截断保护 |
+| `pulse-server/pulse_mcp_stdio.py` | 单文件桥接脚本 | 零依赖本地 `stdio` JSON-RPC 桥接器（支持一键下载，无缝转发至远程 HTTP MCP 端点） |
 | `pulse-server/backups.py` | Python 标准库 | 基于 SQLite `VACUUM INTO` 的 MVCC 无锁双库成对快照与独立轮转保留 |
 | `pulse-server/agent.py` | 受控机单文件脚本 | 采集 `/proc` 实时 CPU/Steal/iowait/内存/网卡速率、执行并发 TCP/ICMP/测速/路由探测并单向汇报 |
 | `pulse-forwarder` (`fluxlited`) | Go 静态二进制 | `AES-256-GCM` 凭据加密、SSH 远程编排 Realm 与 sing-box、客户端订阅渲染、流量审计与 Web SSH |
@@ -90,7 +94,7 @@ SQLite 传统的分页 `sqlite3_backup_step(pages=N, sleep=...)` 在源库每秒
    - `heartbeats` / `telemetry_history` / `node_traffic_daily`：在线心跳桶、历史硬件水位与永久日度上下行流量账本；
    - `observation_targets` / `target_nodes` / `latency_samples*`：国内三网、国际锚点、自定义延迟任务及其分层时序样本；
    - `route_traces` / `route_changes` / `speed_samples` / `block_checks` / `node_reports` / `benchmark_samples`：回程路由、跳变历史、三网测速、端口封锁、BGP/IP 质量与性能跑分；
-   - `app_settings` / `admin_accounts` / `admin_sessions` / `alert_states` / `alert_logs` / `audit_events`：站点品牌展牌配置、scrypt 管理员凭据、告警状态机与操作审计。
+   - `app_settings` / `admin_accounts` / `admin_sessions` / `mcp_tokens` / `alert_states` / `alert_logs` / `audit_events`：站点品牌展牌配置、scrypt 管理员凭据、MCP 多密钥 `SHA-256` 哈希与权限台账、告警状态机与操作审计。
 2. **转发子库（`forwarder/fluxlite.db`）**：
    - `nodes`：SSH 主机、端口、跳板关系、探测能力（UDP / IPv6 / init 系统）与端口池区间，所有私钥与密码均经主密钥 `master.key` 进行 **`AES-256-GCM`** 加密存储；
    - `routes` / `route_hops`：多跳转发链路定义、入口协议族（`listen_ipv6`）、月度限额及逐跳分配端口与健康采样；

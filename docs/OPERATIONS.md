@@ -127,6 +127,24 @@ location ~ ^/(api/nodes/stream|api/admin/stream|fl/api/events)$ {
   - Docker：`docker exec -it pulse-observatory reset-password`
 - **自定义站点品牌与首页展牌**：进入 **「系统与账号 → 个人中心 → 站点品牌与首页展牌」**，可随时修改公开大屏左上角与浏览器标题的站点名称（1–24 字）、一键显示或隐藏首页插画展牌，并自由定义展牌主标题、左右铭牌与气泡标语，保存后无需重启立即生效。
 
+## MCP 智能接入（AI 客户端运维）
+
+心率跳动原生内置基于 Python 标准库的 **Model Context Protocol (`Streamable HTTP` + 本地 `stdio`)** 服务端，无需额外部署中间件或修改线上 Caddy 反代规则，即可让 **Antigravity、Claude Code、Codex、Cursor** 直接协助查询晚高峰延迟、智能选机、编排多跳转发链路与排查节点故障。
+
+1. **签发与管理细粒度密钥**：
+   - 进入管理后台 **「系统与账号 → 个人中心 → MCP 智能接入」**，输入备注名称、选择操作权限并点击 **「＋ 生成密钥」**。
+   - 服务端仅持久化 `pmcp_` 密钥的 `SHA-256` 哈希与前缀掩码，明文仅在创建时展示一次并自动填入下方四大 AI 客户端的配置代码块中。
+   - 每把密钥支持在列表中随时点击胶囊按钮实时切换：
+     - **`只读监控` / `读写编排`**：控制是否允许修改机器配置、触发探测任务以及创建/启停/删除 Realm 转发链路、sing-box 代理节点与客户端订阅；
+     - **`允许 SSH` / `禁止 SSH`（独立开关）**：即使赋予了「读写编排」权限，只要未显式开启 `允许 SSH`，AI 也无法调用 `pulse_ssh_exec` 登录任何受控机器终端；
+     - **`已启用` / `已停用` 与两步 `吊销`**：停用或吊销后立即驱逐该密钥关联的活跃 `Mcp-Session-Id` 会话。
+2. **双接入方式与双域名物理隔离**：
+   - **远程 HTTP 直连（推荐）**：主端点路径为 `https://pulse-admin.example.com/api/admin/mcp`（单端口/内网环境同时提供 `/api/mcp` 别名）。在双域名隔离架构下，公开前台域名对所有 MCP 路径硬拦截返回 `404`，且复用现有 `/api/admin/*` 管理域反代规则即可零重载直通。
+   - **本地 `stdio` 零依赖桥接**：在面板切换至「本地 stdio 桥接」即可一键下载单文件 `pulse_mcp_stdio.py`（或复制 `curl` 命令下载），仅需本机 Python 3 标准库即可桥接标准输入输出至远程端点。
+3. **受控节点 SSH 安全护栏**：
+   - `pulse_ssh_exec` 复用内置转发引擎 `AES-256-GCM` 加密保存的机器 SSH 凭据与回环 WebSSH 通道执行非交互命令，自动剥离 ANSI 颜色控制码并设置超时与输出截断保护。
+   - 内置命令位置级高危拦截护栏，自动阻断 `reboot`、`shutdown`、`mkfs`、`rm -rf /`、篡改 `authorized_keys` / `/etc/shadow` 等破坏性命令（同时零误伤放行 `last reboot`、`cat /etc/passwd`、`journalctl`、`systemctl status`、`mtr` 等常规排障指令），所有执行与拦截记录均实时写入「操作日志 → 安全审计」。
+
 ## 双库无锁热备与恢复
 
 ### 必须备份的核心文件

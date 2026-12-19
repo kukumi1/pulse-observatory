@@ -262,6 +262,9 @@ def _is_public_only_host(handler: Any) -> bool:
     return pub_hostname != adm_hostname and req_hostname == pub_hostname
 
 
+is_public_only_host = _is_public_only_host
+
+
 def _upstream_endpoint(base_url: str) -> tuple[str, int]:
     parsed = urlsplit(base_url)
     host = parsed.hostname or '127.0.0.1'
