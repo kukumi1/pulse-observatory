@@ -3125,37 +3125,6 @@ function openFluxConsole(id) {
   setView('fl-console', true, true);
 }
 const FLUX_REGION_TONE = { JP: 'peach', HK: 'lilac', TW: 'sky', SG: 'sun' };
-const FLUX_LANDING_STYLE_ID = 'pulse-flux-landing-style';
-const FLUX_LANDING_CSS = `
-.routes-management .hop-region.landing[data-pulse-cc]::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  border-radius: 50%;
-  background-image: var(--pulse-flag);
-  background-size: cover;
-  background-position: center;
-  background-repeat: no-repeat;
-  box-shadow: 0 0 0 2.5px var(--tone), 0 0 0 4.5px var(--card);
-  z-index: 2;
-  pointer-events: none;
-}
-.routes-management .lane-track .hop-region.landing[data-pulse-cc]::after {
-  box-shadow: 0 0 0 2.5px var(--tone), 0 0 0 4.5px var(--tone-soft, var(--card));
-}
-.routes-management .hop-region.landing[data-pulse-tone="sky"] { --tone: var(--tone-sky); --tone-soft: var(--tone-sky-soft); --tone-ink: var(--tone-sky-ink); }
-.routes-management .hop-region.landing[data-pulse-tone="sun"] { --tone: var(--tone-sun); --tone-soft: var(--tone-sun-soft); --tone-ink: var(--tone-sun-ink); }
-.routes-management .hop-region.landing[data-pulse-tone="lilac"] { --tone: var(--tone-lilac); --tone-soft: var(--tone-lilac-soft); --tone-ink: var(--tone-lilac-ink); }
-.routes-management .hop-region.landing[data-pulse-tone="peach"] { --tone: var(--tone-peach); --tone-soft: var(--tone-peach-soft); --tone-ink: var(--tone-peach-ink); }
-.routes-management .hop-region.landing[data-pulse-tone="lime"] { --tone: var(--tone-lime); --tone-soft: var(--tone-lime-soft); --tone-ink: var(--tone-lime-ink); }
-.routes-management .management-hop-label[data-pulse-node]::after {
-  content: " · " attr(data-pulse-node);
-  color: var(--foreground);
-  font-weight: 600;
-}
-`;
 
 const externalTargetGeoCache = new Map();
 const pendingTargetHosts = new Set();
@@ -3277,12 +3246,14 @@ function syncFluxLandingTargets() {
   let doc;
   try { doc = frame.contentDocument; } catch { return; }
   if (!doc || !doc.head || !doc.body) return;
+  const loc = doc.location;
+  if (!loc || loc.href === 'about:blank' || !loc.pathname.startsWith('/fl')) return;
 
-  if (!doc.getElementById(FLUX_LANDING_STYLE_ID)) {
-    const styleEl = doc.createElement('style');
-    styleEl.id = FLUX_LANDING_STYLE_ID;
-    styleEl.textContent = FLUX_LANDING_CSS;
-    doc.head.appendChild(styleEl);
+  if (!doc.head.querySelector('link[rel="stylesheet"][href*="/fl/pulse-embed-hook.css"]')) {
+    const linkEl = doc.createElement('link');
+    linkEl.rel = 'stylesheet';
+    linkEl.href = '/fl/pulse-embed-hook.css';
+    doc.head.appendChild(linkEl);
   }
 
   const targets = doc.querySelectorAll('.routes-management .management-hop-target');
@@ -3353,6 +3324,8 @@ function attachFluxLandingObserver() {
   let doc;
   try { doc = frame?.contentDocument; } catch { return; }
   if (!doc?.documentElement) return;
+  const loc = doc.location;
+  if (!loc || loc.href === 'about:blank' || !loc.pathname.startsWith('/fl')) return;
   fluxLandingObserver = new MutationObserver(scheduleFluxLandingSync);
   fluxLandingObserver.observe(doc.documentElement, { childList: true, subtree: true, characterData: true });
   scheduleFluxLandingSync();

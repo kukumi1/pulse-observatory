@@ -433,7 +433,7 @@ class ProbeRunnerTests(unittest.TestCase):
         slow, fast = Mock(), Mock()
         slow.result.side_effect = agent.concurrent.futures.TimeoutError
         fast.result.return_value = {'name': 'fast'}
-        start = time.monotonic()
+        start = float(int(time.monotonic()) + 10)
         with (patch.object(agent.concurrent.futures, 'ThreadPoolExecutor') as executor,
               patch.object(agent.time, 'monotonic', side_effect=[start, start, start + 1, start + 35]),
               patch.object(agent, 'post') as post):

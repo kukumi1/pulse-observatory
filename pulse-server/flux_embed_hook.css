@@ -213,3 +213,35 @@
     animation: none;
   }
 }
+
+.routes-management .hop-region.landing[data-pulse-cc]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background-image: var(--pulse-flag);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  box-shadow: 0 0 0 2.5px var(--tone), 0 0 0 4.5px var(--card);
+  z-index: 2;
+  pointer-events: none;
+}
+
+.routes-management .lane-track .hop-region.landing[data-pulse-cc]::after {
+  box-shadow: 0 0 0 2.5px var(--tone), 0 0 0 4.5px var(--tone-soft, var(--card));
+}
+
+.routes-management .hop-region.landing[data-pulse-tone="sky"] { --tone: var(--tone-sky); --tone-soft: var(--tone-sky-soft); --tone-ink: var(--tone-sky-ink); }
+.routes-management .hop-region.landing[data-pulse-tone="sun"] { --tone: var(--tone-sun); --tone-soft: var(--tone-sun-soft); --tone-ink: var(--tone-sun-ink); }
+.routes-management .hop-region.landing[data-pulse-tone="lilac"] { --tone: var(--tone-lilac); --tone-soft: var(--tone-lilac-soft); --tone-ink: var(--tone-lilac-ink); }
+.routes-management .hop-region.landing[data-pulse-tone="peach"] { --tone: var(--tone-peach); --tone-soft: var(--tone-peach-soft); --tone-ink: var(--tone-peach-ink); }
+.routes-management .hop-region.landing[data-pulse-tone="lime"] { --tone: var(--tone-lime); --tone-soft: var(--tone-lime-soft); --tone-ink: var(--tone-lime-ink); }
+
+.routes-management .management-hop-label[data-pulse-node]::after {
+  content: " · " attr(data-pulse-node);
+  color: var(--foreground);
+  font-weight: 600;
+}
