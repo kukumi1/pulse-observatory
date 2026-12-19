@@ -51,6 +51,7 @@ class FluxBridgeClient:
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
         self._lock = threading.Lock()
         self._cache: tuple[float, dict] | None = None
+        self.on_session_revoked: Any = None
 
     @property
     def enabled(self) -> bool:
@@ -182,6 +183,12 @@ class FluxBridgeClient:
 
     def revoke_sso(self, token: str) -> None:
         """Revoke the panel session presented by the browser."""
+        cb = self.on_session_revoked
+        if callable(cb):
+            try:
+                cb(token)
+            except Exception:
+                pass
         self._request('POST', '/sso/revoke', {'token': token})
 
     def list_nodes(self, force_refresh: bool = False) -> dict:

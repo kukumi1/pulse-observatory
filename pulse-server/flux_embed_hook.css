@@ -1,0 +1,215 @@
+/* Pulse Observatory — Same-origin UX enhancements for embedded /fl/ routes workspace.
+ * Strict CSP & React 19 safe: zero DOM child mutations, zero inline style attributes. */
+
+@keyframes pulse-flux-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes pulse-flux-breathe {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.88);
+  }
+}
+
+/* Optimistic instant hide while an in-flight DELETE is completing on loopback. */
+.routes-management .route-card[data-pulse-deleting="1"],
+.routes-management .lane-row[data-pulse-deleting="1"] {
+  display: none !important;
+}
+
+/* Pseudo-element label override on the primary route action button without touching React TextNodes. */
+.routes-management .route-actions-main > button:first-child[data-pulse-label] {
+  font-size: 0;
+  gap: 0;
+}
+
+.routes-management .route-actions-main > button:first-child[data-pulse-label]::after {
+  content: attr(data-pulse-label);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* State 1: Auto-syncing in background — non-interactive spinner pill without mutating button.disabled. */
+.routes-management .route-actions-main > button:first-child[data-pulse-apply-state="syncing"] {
+  pointer-events: none;
+  cursor: progress;
+  background: color-mix(in srgb, var(--signal) 14%, var(--card));
+  border-color: color-mix(in srgb, var(--signal) 42%, var(--border));
+  color: var(--signal-ink, var(--ok));
+  font-weight: 600;
+}
+
+.routes-management .route-actions-main > button:first-child[data-pulse-apply-state="syncing"]::before {
+  content: "";
+  width: 11px;
+  height: 11px;
+  margin-right: 6px;
+  border: 1.75px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  flex-shrink: 0;
+  animation: pulse-flux-spin 760ms linear infinite;
+}
+
+/* State 2: Healthy & synced — demote from loud primary CTA to quiet secondary "重下发". */
+.routes-management .route-actions-main > button:first-child[data-pulse-apply-state="synced"] {
+  background: color-mix(in srgb, var(--card) 75%, transparent);
+  border-color: var(--border);
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
+
+.routes-management .route-actions-main > button:first-child[data-pulse-apply-state="synced"]:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: color-mix(in srgb, var(--ring) 30%, var(--border));
+  color: var(--foreground);
+}
+
+.routes-management .route-lanes .route-actions-main > button:first-child[data-pulse-apply-state="synced"] {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted-foreground);
+}
+
+.routes-management .route-lanes .route-actions-main > button:first-child[data-pulse-apply-state="synced"]:hover:not(:disabled) {
+  background: var(--card);
+  border-color: transparent;
+  color: var(--foreground);
+}
+
+/* State 3: Needs attention (down / unknown / last auto-apply failed) — prominent CTA. */
+.routes-management .route-actions-main > button:first-child[data-pulse-apply-state="attention"] {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: 600;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 26%, transparent);
+}
+
+.routes-management .route-actions-main > button:first-child[data-pulse-apply-state="attention"][data-pulse-has-error="1"] {
+  background: var(--err);
+  border-color: var(--err);
+  color: #ffffff;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--err) 20%, transparent);
+}
+
+.routes-management .route-actions-main > button:first-child[data-pulse-apply-state="attention"][data-pulse-has-error="1"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--err) 88%, #000000);
+  border-color: color-mix(in srgb, var(--err) 88%, #000000);
+}
+
+/* State 4: Stopped route — neutral muted appearance so the green "启动" action leads. */
+.routes-management .route-actions-main > button:first-child[data-pulse-apply-state="stopped"] {
+  background: var(--muted);
+  border-color: var(--border);
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
+
+/* Card & list status indicators while background auto-apply is running. */
+.routes-management .route-ticket[data-pulse-sync="applying"] {
+  --ticket-tone: var(--signal);
+}
+
+.routes-management .route-ticket[data-pulse-sync="applying"] .route-dot,
+.routes-management .lane-row[data-pulse-sync="applying"] .lane-ident > .route-dot {
+  background: var(--signal);
+  border-color: transparent;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 22%, transparent);
+  animation: pulse-flux-breathe 1.25s ease-in-out infinite;
+}
+
+.routes-management .ticket-state[data-pulse-sync="applying"] {
+  font-size: 0;
+  color: var(--signal-ink, var(--ok));
+}
+
+.routes-management .ticket-state[data-pulse-sync="applying"]::after {
+  content: "自动下发中…";
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.routes-management .lane-sub[data-pulse-sync-badge]::after {
+  content: attr(data-pulse-sync-badge);
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--signal) 42%, var(--border));
+  background: color-mix(in srgb, var(--signal) 12%, var(--card));
+  color: var(--signal-ink, var(--ok));
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Subtle error badge when a background auto-apply reported hop errors. */
+.routes-management .route-head[data-pulse-error-badge]::after,
+.routes-management .lane-sub[data-pulse-error-badge]::after {
+  content: attr(data-pulse-error-badge);
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--err) 38%, transparent);
+  background: color-mix(in srgb, var(--err) 10%, transparent);
+  color: var(--err);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Top-level save Banner text & tone override without mutating React Banner children. */
+.routes-management > .banner[data-pulse-banner-tone="syncing"] {
+  background: color-mix(in srgb, var(--signal) 10%, transparent);
+  border-color: color-mix(in srgb, var(--signal) 40%, transparent);
+  color: var(--signal-ink, var(--ok));
+}
+
+.routes-management > .banner[data-pulse-banner-tone="ok"] {
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+  border-color: color-mix(in srgb, var(--ok) 38%, transparent);
+  color: var(--ok);
+}
+
+.routes-management > .banner[data-pulse-banner-tone="warn"] {
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  border-color: color-mix(in srgb, var(--warn) 38%, transparent);
+  color: var(--warn);
+}
+
+.routes-management > .banner[data-pulse-banner-tone="err"] {
+  background: color-mix(in srgb, var(--err) 10%, transparent);
+  border-color: color-mix(in srgb, var(--err) 38%, transparent);
+  color: var(--err);
+}
+
+.routes-management > .banner > .banner-body[data-pulse-body-text] {
+  font-size: 0;
+  line-height: 0;
+}
+
+.routes-management > .banner > .banner-body[data-pulse-body-text]::after {
+  content: attr(data-pulse-body-text);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .routes-management .route-actions-main > button:first-child[data-pulse-apply-state="syncing"]::before,
+  .routes-management .route-ticket[data-pulse-sync="applying"] .route-dot,
+  .routes-management .lane-row[data-pulse-sync="applying"] .lane-ident > .route-dot {
+    animation: none;
+  }
+}

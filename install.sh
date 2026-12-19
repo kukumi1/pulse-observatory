@@ -360,30 +360,29 @@ if [ -n "$DOMAIN" ]; then
     fi
     FWD_CADDY=""
     if [ -f "/etc/systemd/system/${FWD_SERVICE_NAME}.service" ]; then
-      FWD_CADDY='
+      FWD_CADDY="
     @fluxBare path /fl
     redir @fluxBare /fl/ 308
     @fluxInternal path /fl/api/internal /fl/api/internal/* /api/internal /api/internal/*
     handle @fluxInternal {
         respond 404
     }
-    handle_path /fl/* {
-        reverse_proxy 127.0.0.1:7800 {
+    @fluxSse path /fl/api/events
+    handle @fluxSse {
+        reverse_proxy ${LISTEN} {
             flush_interval -1
-            header_up X-Pulse-Embed "1"
-            header_up X-Forwarded-Prefix "/fl"
         }
     }
-    @fluxCompat path /sub/* /uninstall.sh /api/enroll/key /api/enroll/realm /api/enroll/report /api/agent/ws /api/agent/binary /telegram /telegram/* /api/telegram/*
-    handle @fluxCompat {
-        reverse_proxy 127.0.0.1:7800
-    }'
+    @fluxRoutes path /fl/* /sub/* /uninstall.sh /api/enroll/key /api/enroll/realm /api/enroll/report /api/agent/ws /api/agent/binary /telegram /telegram/* /api/telegram/*
+    handle @fluxRoutes {
+        reverse_proxy ${LISTEN}
+    }"
     fi
     if [ -n "$ADMIN_DOMAIN" ]; then
       cat > /etc/caddy/conf.d/pulse-observatory.caddy <<EOF
 ${DOMAIN} {
     encode zstd gzip
-    @blockedAdmin path /admin /admin/* /admin.js /admin.css /api/admin /api/admin/* /fl /fl/*
+    @blockedAdmin path /admin /admin/* /admin.js /admin.css /api/admin /api/admin/* /fl /fl/* /api/internal /api/internal/*
     handle @blockedAdmin {
         respond 404
     }
@@ -408,7 +407,7 @@ ${ADMIN_DOMAIN} {
             flush_interval -1
         }
     }${FWD_CADDY}
-    @adminAllowed path /admin /admin.js /admin.css /favicon.svg /favicon.ico /api/admin/*
+    @adminAllowed path /admin /admin.js /admin.css /favicon.svg /favicon.ico /api/admin/* /enroll.sh /api/agent/*
     handle @adminAllowed {
         reverse_proxy ${LISTEN}
     }

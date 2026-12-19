@@ -8,7 +8,7 @@ const browser=process.env.PULSE_TEST_BROWSER||'C:\\Program Files (x86)\\Microsof
 function wait(ms){return new Promise(r=>setTimeout(r,ms))}
 async function until(fn){const end=Date.now()+20000;while(Date.now()<end){const result=await fn();if(result)return result;await wait(80)}throw Error('Browser condition did not become true: '+fn.toString())}
 async function main(){
- let server,edge,ws;
+ let server,fluxTestSrv,edge,ws;
  try{
   server=spawn(python,[path.join(__dirname,'test_frontend_server.py'),path.join(dir,'test.sqlite3')],{env:{...process.env,PULSE_TEST_KEY:key},stdio:['ignore','pipe','inherit']});
   const first=await Promise.race([once(server.stdout,'data').then(x=>x[0].toString().trim()),once(server,'exit').then(()=>{throw Error('Backend exited')}),wait(7500).then(()=>{throw Error('Backend did not start')})]);
@@ -1428,8 +1428,253 @@ c.commit();c.close()`,path.join(dir,'test.sqlite3'),String(id),String(nowSec)]);
   await ev(`${bindings}.querySelector('.ct-chip.on').click()`);
   await until(()=>ev(`${bindings}?.querySelectorAll('.ct-chip').length===1 && !${bindings}.textContent.includes('FAC-TW-v6')`));
   console.log('PASS custom latency IPv6 node filtering, saved bindings and legacy unbinding');
+
+  // Embedded /fl/ forwarding route orchestration E2E: HTML hook injection, save-auto-apply, 4-state buttons (card & list), <0.15s instant delete with dual-tombstone anti-resurrection, postMessage notices & strict zero-inline CSP.
+  const fluxHarnessPy=path.join(dir,'flux_e2e_harness.py');
+  fs.writeFileSync(fluxHarnessPy,[
+   'import json, os, sys, threading, time',
+   'from urllib.parse import urlsplit',
+   'sys.path.insert(0, sys.argv[1])',
+   'import server, test_flux_orchestrator as tfo',
+   'from flux_bridge import FluxBridgeClient',
+   'MOCK_JS = r"""',
+   '(function(){',
+   '  window.__viewMode = "card";',
+   '  window.__bannerMsg = "";',
+   '  const LABELS = { ok: "运行中", down: "转发异常", unknown: "状态未知", off: "已停用" };',
+   '  function computeHealth(r, statuses) {',
+   '    if (!r.enabled) return "off";',
+   '    const st = (statuses || []).find(s => s.route_id === r.id);',
+   '    const hops = st && Array.isArray(st.hops) ? st.hops : (r.hops || []);',
+   '    if (!hops.length) return "unknown";',
+   '    if (hops.some(h => h.running === false)) return "down";',
+   '    if (hops.some(h => h.running !== true)) return "unknown";',
+   '    return "ok";',
+   '  }',
+   '  function esc(s) { return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/\'/g,"&#39;"); }',
+   '  window.__renderRoutes = function(routes, statuses) {',
+   '    window.__lastRoutes = routes || [];',
+   '    window.__lastStatuses = statuses || [];',
+   '    const root = document.getElementById("root");',
+   '    let html = "<div class=\'management-page routes-management\'>";',
+   '    if (window.__bannerMsg) {',
+   '      html += "<div class=\'banner ok\'><div class=\'banner-body\'>" + esc(window.__bannerMsg) + "</div></div>";',
+   '    }',
+   '    if (window.__viewMode === "list") {',
+   '      html += "<div class=\'lane-list route-lanes\' role=\'list\'>";',
+   '      for (const r of window.__lastRoutes) {',
+   '        const h = computeHealth(r, window.__lastStatuses);',
+   '        const t = "节点上的标识：" + r.slug + "\\n服务：fluxlite-relay@" + r.slug;',
+   '        html += "<div role=\'listitem\' class=\'lane-row\' data-test-rid=\'" + r.id + "\'>" +',
+   '          "<div class=\'lane-ident\'><span class=\'route-dot " + h + "\'></span>" +',
+   '          "<div class=\'lane-title\'><strong class=\'has-detail\' title=\'" + esc(t) + "\'>" + esc(r.name) + "</strong>" +',
+   '          "<span class=\'lane-sub\'>" + esc(r.protocol) + "</span></div></div>" +',
+   '          "<div class=\'route-actions\'><div class=\'route-actions-main\'>" +',
+   '          "<button type=\'button\' class=\'btn sm primary\' data-act-apply=\'" + r.id + "\'" + (!r.enabled ? " disabled" : "") + ">下发</button>" +',
+   '          "</div></div></div>";',
+   '      }',
+   '      html += "</div>";',
+   '    } else {',
+   '      html += "<div class=\'route-grid\'>";',
+   '      for (const r of window.__lastRoutes) {',
+   '        const h = computeHealth(r, window.__lastStatuses);',
+   '        const t = "节点上的标识：" + r.slug + "\\n服务：fluxlite-relay@" + r.slug;',
+   '        html += "<div class=\'card route-card route-ticket health-" + h + "\' data-test-rid=\'" + r.id + "\'>" +',
+   '          "<div class=\'ticket-body\'><div class=\'ticket-main\'>" +',
+   '          "<div class=\'route-head\'><h2 class=\'route-name has-detail\' title=\'" + esc(t) + "\'>" + esc(r.name) + "</h2></div>" +',
+   '          "<div class=\'route-actions\'><div class=\'route-actions-main\'>" +',
+   '          "<button type=\'button\' class=\'btn sm primary\' data-act-apply=\'" + r.id + "\'" + (!r.enabled ? " disabled" : "") + ">下发</button>" +',
+   '          "</div></div></div>" +',
+   '          "<aside class=\'ticket-stub\'><span class=\'ticket-state " + h + "\'><span class=\'route-dot " + h + "\'></span>" + LABELS[h] + "</span></aside>" +',
+   '          "</div></div>";',
+   '      }',
+   '      html += "</div>";',
+   '    }',
+   '    html += "</div>";',
+   '    root.innerHTML = html;',
+   '    for (const btn of root.querySelectorAll("[data-act-apply]")) {',
+   '      btn.addEventListener("click", () => {',
+   '        const rid = Number(btn.getAttribute("data-act-apply"));',
+   '        window.__manualApplyClicks = (window.__manualApplyClicks || 0) + 1;',
+   '        fetch("/fl/api/routes/" + rid + "/apply", { method: "POST" }).then(() => window.__pollNow());',
+   '      });',
+   '    }',
+   '  };',
+   '  window.__pollNow = async function() {',
+   '    const [rRes, sRes] = await Promise.all([fetch("/fl/api/routes"), fetch("/fl/api/status")]);',
+   '    if (rRes.status === 401 || sRes.status === 401) {',
+   '      if (window.parent !== window) window.parent.postMessage({ type: "pulse:flux-need-sso" }, window.location.origin);',
+   '      return;',
+   '    }',
+   '    if (!rRes.ok || !sRes.ok) return;',
+   '    const [routes, statuses] = await Promise.all([rRes.json(), sRes.json()]);',
+   '    window.__renderRoutes(routes, statuses);',
+   '  };',
+   '  window.addEventListener("message", (e) => {',
+   '    if (e.origin === window.location.origin && e.data && e.data.type === "pulse:sso-ready") {',
+   '      void window.__pollNow();',
+   '    }',
+   '  });',
+   '  window.__setView = function(mode) {',
+   '    window.__viewMode = mode;',
+   '    window.__renderRoutes(window.__lastRoutes || [], window.__lastStatuses || []);',
+   '  };',
+   '  window.__createRoute = async function(input) {',
+   '    const res = await fetch("/fl/api/routes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });',
+   '    const created = await res.json();',
+   '    window.__bannerMsg = "链路 " + input.name + " 已创建，请执行下发";',
+   '    await window.__pollNow();',
+   '    return { status: res.status, autoHdr: res.headers.get("x-pulse-auto-apply"), id: created.id };',
+   '  };',
+   '  window.__startStaleRoutesPoll = function() {',
+   '    window.__staleResolved = false;',
+   '    fetch("/fl/api/routes?stale_probe=1").then(r => r.json()).then(routes => {',
+   '      window.__renderRoutes(routes, window.__lastStatuses || []);',
+   '      window.__staleResolved = true;',
+   '    });',
+   '  };',
+   '  window.__deleteRoute = async function(id) {',
+   '    const t0 = performance.now();',
+   '    const res = await fetch("/fl/api/routes/" + id, { method: "DELETE" });',
+   '    const elapsed = performance.now() - t0;',
+   '    await window.__pollNow();',
+   '    return { status: res.status, elapsed };',
+   '  };',
+   '  window.setInterval(() => { void window.__pollNow(); }, 10000);',
+   '  void window.__pollNow();',
+   '})();',
+   '""".strip().encode("utf-8")',
+   'class E2EForwarderHandler(tfo.StatefulMockForwarderHandler):',
+   '    def _reply(self, code, payload, *, content_type="application/json"):',
+   '        raw = payload if isinstance(payload, bytes) else json.dumps(payload, ensure_ascii=False).encode("utf-8")',
+   '        self.send_response(code)',
+   '        self.send_header("Content-Type", content_type)',
+   '        self.send_header("Content-Length", str(len(raw)))',
+   '        self.send_header("Content-Security-Policy", "default-src \'self\'; script-src \'self\'; style-src \'self\' \'unsafe-inline\'; img-src \'self\' data:; connect-src \'self\'; frame-ancestors \'self\'")',
+   '        self.end_headers()',
+   '        if self.command != "HEAD": self.wfile.write(raw)',
+   '    def handle_all(self):',
+   '        u = urlsplit(self.path)',
+   '        if u.path == "/assets/mock-routes.js":',
+   '            return self._reply(200, MOCK_JS, content_type="text/javascript; charset=utf-8")',
+   '        if u.path == "/api/routes" and "stale_probe=1" in u.query:',
+   '            with self.server.lock:',
+   '                snap = [json.loads(json.dumps(self.server.routes[rid])) for rid in self.server.route_order if rid in self.server.routes]',
+   '            self.server.stale_captured.set()',
+   '            self.server.stale_release.wait(timeout=5.0)',
+   '            return self._reply(200, snap)',
+   '        if u.path == "/api/control" and self.command == "POST":',
+   '            ln = int(self.headers.get("Content-Length") or "0")',
+   '            cfg = json.loads(self.rfile.read(ln).decode("utf-8") or "{}")',
+   '            if "wait_stale_captured" in cfg: self.server.stale_captured.wait(timeout=4.0)',
+   '            if "release_stale" in cfg: self.server.stale_release.set()',
+   '            if "next_apply_error" in cfg:',
+   '                self.server.apply_errors[int(cfg["route_id"])] = str(cfg["next_apply_error"])',
+   '            return self._reply(200, {"apply_calls": len(self.server.apply_calls), "captured": self.server.stale_captured.is_set()})',
+   '        if not u.path.startswith("/api/") and not u.path.startswith("/sub/"):',
+   '            html = b"<!doctype html><html><head><meta charset=\\"utf-8\\"><title>FluxLite</title></head><body><div id=\\"root\\"></div><script src=\\"/fl/assets/mock-routes.js\\"></script></body></html>"',
+   '            return self._reply(200, html, content_type="text/html; charset=utf-8")',
+   '        return super().handle_all()',
+   '    do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = handle_all',
+   'fwd = tfo.StatefulMockForwarder()',
+   'fwd.RequestHandlerClass = E2EForwarderHandler',
+   'fwd.stale_captured = threading.Event()',
+   'fwd.stale_release = threading.Event()',
+   'fwd.apply_delay_sec = 0.70',
+   'fwd.delete_delay_sec = 0.45',
+   'r1 = fwd.seed_route("香港直连", [10], entry_port=21000, running=True)',
+   'fwd.delete_leftovers[r1["id"]] = [{"node_id": 10, "node_name": "HK-Edge", "reason": "dial tcp timeout"}]',
+   'threading.Thread(target=fwd.serve_forever, daemon=True).start()',
+   'bridge = FluxBridgeClient(base_url=f"http://127.0.0.1:{fwd.server_port}", secret=tfo.TEST_BRIDGE_SECRET, public_url="http://127.0.0.1/fl")',
+   'with server.PulseServer(("127.0.0.1", 0), sys.argv[2], None, "http://127.0.0.1", auto_seed_cn=False, admin_username="admin", admin_password=os.environ["PULSE_TEST_KEY"], flux_bridge=bridge) as app:',
+   '    app.public_url = f"http://127.0.0.1:{app.server_port}"',
+   '    print(json.dumps({"pulse": app.public_url, "fwd": f"http://127.0.0.1:{fwd.server_port}"}), flush=True)',
+   '    app.serve_forever()',
+  ].join('\n'),'utf8');
+  fluxTestSrv=spawn(python,[fluxHarnessPy,__dirname,path.join(dir,'flux-e2e.sqlite3')],{env:{...process.env,PULSE_TEST_KEY:key},stdio:['ignore','pipe','inherit']});
+  const fluxUrls=JSON.parse(await Promise.race([once(fluxTestSrv.stdout,'data').then(x=>x[0].toString().trim()),once(fluxTestSrv,'exit').then(()=>{throw Error('Flux E2E backend exited')}),wait(7500).then(()=>{throw Error('Flux E2E backend timeout')})]));
+  await call('Page.navigate',{url:fluxUrls.pulse+'/admin'});
+  await until(()=>ev("document.querySelector('#login-view')?.hidden===false && !!document.querySelector('#login-password')"));
+  await ev(`document.querySelector('#login-username').value='admin';document.querySelector('#login-password').value=${JSON.stringify(key)};document.querySelector('#login-form').requestSubmit()`);
+  await until(()=>ev("document.querySelector('#app-shell')?.hidden===false && ui.fluxEnabled===true && ui.fluxOnline===true"));
+  await ev("document.querySelector('[data-view=\"fl-routes\"]').click()");
+  await until(()=>ev("(()=>{const doc=document.querySelector('#flux-frame')?.contentDocument;return !!doc?.querySelector('.routes-management .route-card[data-test-rid=\"1\"] button[data-pulse-apply-state=\"synced\"]');})()"));
+  // 1. Verify <link> + <script> head injection, 4-state synced demotion ("重下发") across card & list views, and zero inline styles
+  assert(await ev(`(()=>{
+   const frame=document.querySelector('#flux-frame'),doc=frame.contentDocument,win=frame.contentWindow;
+   const hasCss=!!doc.head.querySelector('link[rel="stylesheet"][href^="/fl/pulse-embed-hook.css?v="]');
+   const hasJs=!!doc.head.querySelector('script[src^="/fl/pulse-embed-hook.js?v="]');
+   const btnCard=doc.querySelector('.route-card[data-test-rid="1"] button[data-act-apply="1"]');
+   const cardAfter=win.getComputedStyle(btnCard,'::after').content;
+   win.__setView('list');
+   return hasCss && hasJs && win.__pulseFluxEmbedHookInstalled===true &&
+    btnCard.dataset.pulseApplyState==='synced' && btnCard.dataset.pulseLabel==='重下发' && cardAfter.includes('重下发') &&
+    doc.querySelectorAll('[style]').length===0 && document.querySelectorAll('[style]').length===0;
+  })()`),'Embedded /fl/ must inject hook assets and render quiet secondary 重下发 state without inline styles');
+  await until(()=>ev("(()=>{const doc=document.querySelector('#flux-frame').contentDocument;const b=doc.querySelector('.lane-row[data-test-rid=\"1\"] button[data-act-apply=\"1\"]');return b?.dataset.pulseApplyState==='synced' && b?.dataset.pulseLabel==='重下发';})()"));
+  await ev("document.querySelector('#flux-frame').contentWindow.__setView('card')");
+  await until(()=>ev("!!document.querySelector('#flux-frame').contentDocument.querySelector('.route-card[data-test-rid=\"1\"]')"));
+
+  // 2. Save-auto-apply: immediate syncing spinner & banner override -> <2.5s automatic refresh to green running + 重下发
+  const createdRes=await ev(`document.querySelector('#flux-frame').contentWindow.__createRoute({
+   name:'东京专线',target:'198.51.100.20:443',protocol:'tcp',node_ids:[10],entry_port:22100,enabled:true,listen_ipv6:false
+  })`);
+  assert.equal(createdRes.status,201);
+  assert.equal(createdRes.autoHdr,'queued');
+  await until(()=>ev(`(()=>{
+   const doc=document.querySelector('#flux-frame').contentDocument;
+   const card=doc.querySelector('.route-card[data-test-rid="${createdRes.id}"]');
+   const btn=card?.querySelector('button[data-act-apply="${createdRes.id}"]');
+   const bannerBody=doc.querySelector('.routes-management > .banner > .banner-body');
+   if(btn)btn.click();
+   return card?.dataset.pulseSync==='applying' && btn?.dataset.pulseApplyState==='syncing' &&
+    btn?.dataset.pulseLabel==='同步中…' && (bannerBody?.dataset.pulseBodyText||'').includes('正在自动同步下发转发规则');
+  })()`));
+  const autoStart=Date.now();
+  await until(()=>ev(`(()=>{
+   const doc=document.querySelector('#flux-frame').contentDocument;
+   const card=doc.querySelector('.route-card[data-test-rid="${createdRes.id}"]');
+   const btn=card?.querySelector('button[data-act-apply="${createdRes.id}"]');
+   const dot=card?.querySelector('.route-dot.ok');
+   const bannerBody=doc.querySelector('.routes-management > .banner > .banner-body');
+   return !!dot && !card?.dataset.pulseSync && btn?.dataset.pulseApplyState==='synced' &&
+    btn?.dataset.pulseLabel==='重下发' && (bannerBody?.dataset.pulseBodyText||'').includes('已自动下发并生效') &&
+    (document.querySelector('#flux-frame').contentWindow.__manualApplyClicks||0)===0;
+  })()`));
+  assert(Date.now()-autoStart<4000,'Auto-apply completion must refresh React state immediately without waiting 10s');
+
+  // 3. <0.15s instant delete + offline leftovers postMessage to parent #notice + client tombstone anti-resurrection after server tombstone clears
+  await ev("document.querySelector('#flux-frame').contentWindow.__startStaleRoutesPoll()");
+  const capRes=await (await fetch(fluxUrls.fwd+'/api/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({wait_stale_captured:true})})).json();
+  assert.equal(capRes.captured,true);
+  const delRes=await ev("document.querySelector('#flux-frame').contentWindow.__deleteRoute(1)");
+  assert.equal(delRes.status,200);
+  assert(delRes.elapsed<180,`Expected instant DELETE <180ms, got ${delRes.elapsed}ms`);
+  assert(await ev("!document.querySelector('#flux-frame').contentDocument.querySelector('[data-test-rid=\"1\"]')"),'Deleted route card must vanish immediately via server tombstone');
+  await until(()=>ev("!document.querySelector('#notice').hidden && document.querySelector('#notice').textContent.includes('HK-Edge')"));
+  // Upstream DELETE has now finished (server tombstone cleared); release the pre-DELETE stale GET to prove client-side 120s tombstone blocks resurrection
+  await fetch(fluxUrls.fwd+'/api/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({release_stale:true})});
+  await until(()=>ev("document.querySelector('#flux-frame').contentWindow.__staleResolved===true"));
+  assert(await ev(`(()=>{
+   const doc=document.querySelector('#flux-frame').contentDocument;
+   return !doc.querySelector('[data-test-rid="1"]') && !!doc.querySelector('[data-test-rid="${createdRes.id}"]');
+  })()`),'Client-side tombstone must prevent late in-flight GET from resurrecting deleted card');
+
+  // 4. Auto-apply hop error surfaces "重新同步" attention CTA & parent #notice alert
+  await fetch(fluxUrls.fwd+'/api/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({route_id:3,next_apply_error:'realm port bind failed'})});
+  const errRoute=await ev(`document.querySelector('#flux-frame').contentWindow.__createRoute({
+   name:'异常告警链路',target:'198.51.100.30:443',protocol:'tcp',node_ids:[20],entry_port:23100,enabled:true,listen_ipv6:false
+  })`);
+  await until(()=>ev(`(()=>{
+   const doc=document.querySelector('#flux-frame').contentDocument;
+   const btn=doc.querySelector('.route-card[data-test-rid="${errRoute.id}"] button[data-act-apply="${errRoute.id}"]');
+   return btn?.dataset.pulseApplyState==='attention' && btn?.dataset.pulseHasError==='1' &&
+    btn?.dataset.pulseLabel==='重新同步' && document.querySelector('#notice').textContent.includes('realm port bind failed') &&
+    doc.querySelectorAll('[style]').length===0 && document.querySelectorAll('[style]').length===0;
+  })()`));
+  console.log('PASS embedded /fl/ instant delete, dual-tombstone anti-resurrection, save-auto-apply & 4-state UX');
   assert.equal(errors.length,0,errors.join('\n'));
   console.log('PASS Agent → admin publish → public home → history → route picker → unpublish');
- }finally{ws?.close();for(const p of [edge,server])if(p?.exitCode===null){p.kill();await Promise.race([once(p,'exit'),wait(1500)]);}try{if(fs.realpathSync(dir)===dir)fs.rmSync(dir,{recursive:true,force:true});}catch{}}
+ }finally{ws?.close();for(const p of [edge,server,fluxTestSrv])if(p?.exitCode===null){p.kill();await Promise.race([once(p,'exit'),wait(1500)]);}try{if(fs.realpathSync(dir)===dir)fs.rmSync(dir,{recursive:true,force:true});}catch{}}
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

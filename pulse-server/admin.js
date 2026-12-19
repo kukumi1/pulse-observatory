@@ -3374,6 +3374,10 @@ window.addEventListener('message', e => {
   if (e.origin !== window.location.origin || e.source !== $('flux-frame').contentWindow) return;
   if (e.data?.type === 'pulse:open-nodes' && ui.authenticated && ui.fluxEnabled) setView('nodes', true, true);
   if (e.data?.type === 'pulse:flux-need-sso') renewFluxSSO();
+  if (e.data?.type === 'pulse:flux-notice' && ui.authenticated && ui.fluxEnabled) {
+    const msg = text(e.data.message);
+    if (msg) tell(msg, e.data.level === 'error' || e.data.level === 'warn');
+  }
 });
 $('flux-reconnect').addEventListener('click', e => busy(e.currentTarget, async () => {
   await loadNodes();

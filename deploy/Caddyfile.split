@@ -3,7 +3,7 @@
     encode zstd gzip
     @oldLive path /live /live/
     redir @oldLive / 308
-    @blockedAdmin path /admin /admin/* /admin.js /admin.css /api/admin /api/admin/*
+    @blockedAdmin path /admin /admin/* /admin.js /admin.css /api/admin /api/admin/* /fl /fl/* /api/internal /api/internal/*
     handle @blockedAdmin {
         respond 404
     }
@@ -29,6 +29,12 @@
         root * /srv/pulse
         file_server
     }
+    @sse path /api/nodes/stream
+    handle @sse {
+        reverse_proxy app:8080 {
+            flush_interval -1
+        }
+    }
     handle {
         reverse_proxy app:8080
     }
@@ -37,9 +43,21 @@
 {$PULSE_ADMIN_SITE} {
     header Strict-Transport-Security "max-age=31536000"
     encode zstd gzip
+    @fluxInternal path /api/internal /api/internal/* /fl/api/internal /fl/api/internal/*
+    handle @fluxInternal {
+        respond 404
+    }
+    @fluxBare path /fl
+    redir @fluxBare /fl/ 308
     @adminRoot path /
     rewrite @adminRoot /admin
-    @adminAllowed path /admin /admin.js /admin.css /favicon.svg /favicon.ico /api/admin/*
+    @adminSse path /api/admin/stream /fl/api/events
+    handle @adminSse {
+        reverse_proxy app:8080 {
+            flush_interval -1
+        }
+    }
+    @adminAllowed path /admin /admin.js /admin.css /favicon.svg /favicon.ico /api/admin/* /fl/* /sub/* /uninstall.sh /enroll.sh /api/enroll/* /api/agent/* /telegram /telegram/* /api/telegram/*
     handle @adminAllowed {
         reverse_proxy app:8080
     }

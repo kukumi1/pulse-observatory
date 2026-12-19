@@ -1,17 +1,36 @@
 """Single-port HTTP, SSE, and WebSocket reverse proxy for the built-in forwarding engine."""
 from __future__ import annotations
 
+import hashlib
 import http.client
+import json
+import re
 import socket
 import threading
-from http.server import BaseHTTPRequestHandler
+from http.cookies import CookieError, SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
+
+from flux_orchestrator import (
+    RESERVATION_WAIT_TIMEOUT,
+    FluxRouteOrchestrator,
+    ReservationTimeoutError,
+    extract_input_nodes,
+    extract_name_key,
+    extract_route_nodes,
+    is_deployable_changed,
+    is_old_route_unhealthy,
+    sanitize_read_payload,
+)
 
 MAX_PROXY_BODY_BYTES = 32 * 1024 * 1024
 MAX_PROXY_HEADER_BYTES = 65536
 MAX_PROXY_TUNNELS = 128
 TUNNEL_IDLE_TIMEOUT = 120.0
+
+_PROXY_ROOT = Path(__file__).resolve().parent
 
 _HOP_BY_HOP_HEADERS = frozenset({
     'connection',
@@ -35,6 +54,61 @@ _STRIP_RESPONSE_HEADERS = _HOP_BY_HOP_HEADERS | frozenset({
     'server',
     'date',
 })
+
+_HOOK_ASSETS: dict[str, tuple[str, str]] = {
+    '/pulse-embed-hook.css': ('flux_embed_hook.css', 'text/css; charset=utf-8'),
+    '/pulse-embed-hook.js': ('flux_embed_hook.js', 'text/javascript; charset=utf-8'),
+}
+_hook_cache_lock = threading.Lock()
+_hook_cache: dict[str, tuple[int, int, bytes, str]] = {}
+
+_ROUTE_ITEM_RE = re.compile(r'^/api/routes/([1-9][0-9]*)(?:/(apply|verify|stop|start|traffic))?$')
+_NODE_ITEM_RE = re.compile(r'^/api/nodes/([1-9][0-9]*)$')
+_HEAD_CLOSE_RE = re.compile(rb'</head\s*>', re.IGNORECASE)
+_FILTERED_READ_PATHS = frozenset({
+    '/api/routes',
+    '/api/status',
+    '/api/quotas',
+    '/api/traffic',
+    '/api/online-ips',
+})
+
+
+def _load_hook_asset(target_path: str) -> tuple[bytes, str, str] | None:
+    """Read and fingerprint a local embed hook asset by mtime/size, returning None if absent."""
+    spec = _HOOK_ASSETS.get(target_path)
+    if spec is None:
+        return None
+    filename, content_type = spec
+    file_path = _PROXY_ROOT / filename
+    try:
+        st = file_path.stat()
+    except OSError:
+        return None
+    with _hook_cache_lock:
+        cached = _hook_cache.get(target_path)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2], content_type, cached[3]
+    try:
+        raw = file_path.read_bytes()
+    except OSError:
+        return None
+    ver = hashlib.sha256(raw).hexdigest()[:12]
+    with _hook_cache_lock:
+        _hook_cache[target_path] = (st.st_mtime_ns, st.st_size, raw, ver)
+    return raw, content_type, ver
+
+
+def _build_head_injection() -> bytes:
+    """Build same-origin <link> and <script> tags for available embed hook assets."""
+    tags: list[str] = []
+    css_asset = _load_hook_asset('/pulse-embed-hook.css')
+    if css_asset is not None:
+        tags.append(f'<link rel="stylesheet" href="/fl/pulse-embed-hook.css?v={css_asset[2]}">')
+    js_asset = _load_hook_asset('/pulse-embed-hook.js')
+    if js_asset is not None:
+        tags.append(f'<script src="/fl/pulse-embed-hook.js?v={js_asset[2]}"></script>')
+    return ''.join(tags).encode('utf-8')
 
 
 class FluxTunnelTracker:
@@ -111,6 +185,16 @@ def is_internal_bridge_path(path: str) -> bool:
     )
 
 
+def has_flux_embed_headers(headers: Any) -> bool:
+    """Return True when upstream gateway stripped /fl and marked X-Forwarded-Prefix or X-Pulse-Embed."""
+    if headers is None:
+        return False
+    if (headers.get('X-Pulse-Embed') or '').strip() == '1':
+        return True
+    prefix = (headers.get('X-Forwarded-Prefix') or '').split(',', 1)[0].strip().strip('/').lower()
+    return prefix == 'fl'
+
+
 _FORWARDER_EXACT_COMPAT_PATHS = frozenset({
     '/api/agent/ws',
     '/api/agent/binary',
@@ -127,6 +211,7 @@ def resolve_flux_proxy_route(
     path: str,
     *,
     has_public_asset: bool = False,
+    headers: Any = None,
 ) -> tuple[str, str, bool] | None:
     """Map an incoming request path to a built-in forwarder proxy action.
 
@@ -138,6 +223,8 @@ def resolve_flux_proxy_route(
     if path.startswith('/fl/'):
         stripped = path[3:] or '/'
         return ('proxy', stripped, True)
+    if has_flux_embed_headers(headers):
+        return ('proxy', path or '/', True)
     if (
         path in _FORWARDER_EXACT_COMPAT_PATHS
         or path.startswith('/sub/')
@@ -200,6 +287,41 @@ def _forwarded_meta(handler: Any) -> tuple[str, str, str]:
     return client_ip, proto, raw_host
 
 
+def _extract_flux_cookie(handler: Any) -> str:
+    """Extract fluxlite_session token from request Cookie header."""
+    raw_cookie = handler.headers.get('Cookie') or ''
+    if not raw_cookie:
+        return ''
+    jar = SimpleCookie()
+    try:
+        jar.load(raw_cookie)
+    except CookieError:
+        return ''
+    morsel = jar.get('fluxlite_session')
+    if morsel and re.fullmatch(r'[A-Za-z0-9_-]{1,256}', morsel.value):
+        return morsel.value
+    return ''
+
+
+def _has_valid_pulse_admin(handler: Any) -> bool:
+    """Check whether the incoming request carries a valid pulse_admin session or bearer token."""
+    if hasattr(handler, 'session_hash') and hasattr(handler.server, 'connection'):
+        try:
+            tok_hash = handler.session_hash()
+            if tok_hash:
+                import time as _time
+                with handler.server.connection() as c:
+                    row = c.execute(
+                        'SELECT 1 FROM admin_sessions WHERE hash=? AND expires>?',
+                        (tok_hash, int(_time.time())),
+                    ).fetchone()
+                    if row:
+                        return True
+        except Exception:
+            pass
+    return False
+
+
 def _is_websocket_upgrade(handler: BaseHTTPRequestHandler) -> bool:
     conn_hdr = (handler.headers.get('Connection') or '').lower()
     upg_hdr = (handler.headers.get('Upgrade') or '').strip().lower()
@@ -245,9 +367,76 @@ def _send_proxy_error(handler: Any, status: int, message: str) -> None:
     handler.reply(status, {'error': message})
 
 
+def _send_json_direct(
+    handler: Any,
+    status: int,
+    payload: Any,
+    *,
+    extra_headers: dict[str, str] | None = None,
+) -> None:
+    """Write a direct JSON response from the proxy/orchestrator layer with no-store caching."""
+    raw = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    handler.send_response(status)
+    handler.send_header('Content-Type', 'application/json; charset=utf-8')
+    handler.send_header('Content-Length', str(len(raw)))
+    handler.send_header('Cache-Control', 'no-store')
+    handler.send_header('X-Content-Type-Options', 'nosniff')
+    for hk, hv in (extra_headers or {}).items():
+        handler.send_header(hk, hv)
+    handler.end_headers()
+    if handler.command != 'HEAD':
+        handler.wfile.write(raw)
+
+
+def _serve_hook_asset(handler: Any, target_path: str) -> None:
+    """Serve /fl/pulse-embed-hook.{css,js} from disk, returning 404 gracefully if missing."""
+    if handler.command not in ('GET', 'HEAD'):
+        _send_proxy_error(handler, 405, '不支持的请求方法')
+        return
+    loaded = _load_hook_asset(target_path)
+    if loaded is None:
+        _send_proxy_error(handler, 404, '页面或接口不存在')
+        return
+    raw, content_type, _ = loaded
+    handler.send_response(200)
+    handler.send_header('Content-Type', content_type)
+    handler.send_header('Content-Length', str(len(raw)))
+    handler.send_header('Cache-Control', 'no-store')
+    handler.send_header('X-Content-Type-Options', 'nosniff')
+    handler.end_headers()
+    if handler.command != 'HEAD':
+        handler.wfile.write(raw)
+
+
+def _serve_orchestrator_state(
+    handler: Any,
+    orchestrator: FluxRouteOrchestrator,
+    query: str,
+) -> None:
+    """Authenticate and serve GET /fl/api/pulse-orchestrator-state?since=<seq>."""
+    if handler.command not in ('GET', 'HEAD'):
+        _send_proxy_error(handler, 405, '不支持的请求方法')
+        return
+    flux_tok = _extract_flux_cookie(handler)
+    if not (orchestrator.verify_flux_session(flux_tok) or _has_valid_pulse_admin(handler)):
+        _send_proxy_error(handler, 401, '未登录或会话已过期')
+        return
+    since = 0
+    if query:
+        raw_since = (parse_qs(query).get('since') or ['0'])[0].strip()
+        if not re.fullmatch(r'[0-9]{1,12}', raw_since):
+            _send_proxy_error(handler, 400, 'since 参数无效')
+            return
+        since = int(raw_since)
+    _send_json_direct(handler, 200, orchestrator.get_state(since=since))
+
+
 def handle_flux_proxy(handler: Any, route: tuple[str, str, bool]) -> None:
     """Proxy an incoming request to the built-in forwarding engine over loopback."""
     kind, target_path, embed = route
+    if is_internal_bridge_path(target_path):
+        _send_proxy_error(handler, 404, '页面或接口不存在')
+        return
     if embed and _is_public_only_host(handler):
         _send_proxy_error(handler, 404, '页面或接口不存在')
         return
@@ -262,22 +451,497 @@ def handle_flux_proxy(handler: Any, route: tuple[str, str, bool]) -> None:
         handler.end_headers()
         return
 
+    if embed and target_path in _HOOK_ASSETS:
+        _serve_hook_asset(handler, target_path)
+        return
+
+    orchestrator: FluxRouteOrchestrator | None = getattr(
+        handler.server, 'flux_orchestrator', None
+    )
+    if embed and target_path == '/api/pulse-orchestrator-state' and orchestrator is not None:
+        _serve_orchestrator_state(handler, orchestrator, query)
+        return
+
     upstream_target = f'{target_path}?{query}' if query else target_path
     if _is_websocket_upgrade(handler):
         _proxy_websocket(handler, upstream_target, embed=embed)
         return
-    _proxy_http(handler, upstream_target, embed=embed)
+
+    if embed and orchestrator is not None and _maybe_orchestrate_http(
+        handler, orchestrator, target_path, upstream_target
+    ):
+        return
+
+    _proxy_http(handler, target_path, upstream_target, embed=embed, orchestrator=orchestrator)
 
 
-def _proxy_http(handler: Any, upstream_target: str, *, embed: bool) -> None:
+def _forward_auth_headers(handler: Any) -> dict[str, str]:
+    """Copy Cookie and Authorization headers from client request for loopback preflight checks."""
+    hdrs: dict[str, str] = {}
+    cookie = handler.headers.get('Cookie')
+    if cookie:
+        hdrs['Cookie'] = cookie
+    auth = handler.headers.get('Authorization')
+    if auth:
+        hdrs['Authorization'] = auth
+    return hdrs
+
+
+def _maybe_orchestrate_http(
+    handler: Any,
+    orchestrator: FluxRouteOrchestrator,
+    target_path: str,
+    upstream_target: str,
+) -> bool:
+    """Intercept route/node mutations when special orchestration is required.
+
+    Returns True when the request has been completely handled and responded to.
+    """
+    method = handler.command
+
+    if target_path == '/api/routes' and method == 'POST':
+        _handle_orchestrated_create_route(handler, orchestrator, upstream_target)
+        return True
+
+    if target_path == '/api/routes/order' and method == 'PUT':
+        _handle_orchestrated_reorder_routes(handler, orchestrator, upstream_target)
+        return True
+
+    m_route = _ROUTE_ITEM_RE.fullmatch(target_path)
+    if m_route is not None:
+        route_id = int(m_route.group(1))
+        sub_action = m_route.group(2)
+
+        if method == 'DELETE' and sub_action is None:
+            _handle_orchestrated_delete_route(handler, orchestrator, route_id)
+            return True
+
+        if orchestrator.is_deleting(route_id):
+            _send_proxy_error(handler, 404, '链路已删除')
+            return True
+
+        if method == 'PUT' and sub_action is None:
+            _handle_orchestrated_update_route(handler, orchestrator, route_id, upstream_target)
+            return True
+
+        if method == 'POST' and sub_action in ('apply', 'verify', 'stop', 'start'):
+            _handle_orchestrated_route_action(
+                handler, orchestrator, route_id, sub_action, upstream_target
+            )
+            return True
+
+    m_node = _NODE_ITEM_RE.fullmatch(target_path)
+    if m_node is not None and method == 'DELETE':
+        fid = int(m_node.group(1))
+        try:
+            orchestrator.wait_for_nodes(frozenset({fid}))
+        except ReservationTimeoutError as exc:
+            _send_proxy_error(handler, 504, str(exc))
+            return True
+        return False
+
+    return False
+
+
+def _handle_orchestrated_delete_route(
+    handler: Any,
+    orchestrator: FluxRouteOrchestrator,
+    route_id: int,
+) -> None:
+    """Validate auth via loopback GET, atomically register tombstone + reservation, return <0.1s."""
+    try:
+        _read_request_body(handler)
+    except ValueError as exc:
+        _send_proxy_error(handler, 413, str(exc))
+        return
+
+    auth_hdrs = _forward_auth_headers(handler)
+    status, data = orchestrator.loopback_json(
+        'GET', f'/api/routes/{route_id}', extra_headers=auth_hdrs, timeout=5.0
+    )
+    if status in (401, 403):
+        msg = str(data.get('error') or '未登录') if isinstance(data, dict) else '未登录'
+        _send_proxy_error(handler, status, msg)
+        return
+    if orchestrator.is_deleting(route_id):
+        _send_json_direct(handler, 200, {'ok': True, 'leftovers': []})
+        return
+    if status != 200 or not isinstance(data, dict) or type(data.get('id')) is not int:
+        msg = str(data.get('error') or '链路不存在') if isinstance(data, dict) else '链路不存在'
+        _send_proxy_error(handler, status if status >= 400 else 502, msg)
+        return
+
+    session_token = _extract_flux_cookie(handler)
+    orchestrator.schedule_async_delete(data, session_token=session_token)
+    _send_json_direct(handler, 200, {'ok': True, 'leftovers': []})
+
+
+def _handle_orchestrated_create_route(
+    handler: Any,
+    orchestrator: FluxRouteOrchestrator,
+    upstream_target: str,
+) -> None:
+    """Serialize route creation with conflicting node/name tombstones and queue auto-apply."""
     try:
         body = _read_request_body(handler)
     except ValueError as exc:
         _send_proxy_error(handler, 413, str(exc))
         return
 
+    parsed_in: dict[str, Any] | None = None
+    try:
+        decoded = json.loads(body.decode('utf-8')) if body else None
+        if isinstance(decoded, dict):
+            parsed_in = decoded
+    except ValueError:
+        parsed_in = None
+
+    if parsed_in is None:
+        _proxy_buffered_upstream(handler, upstream_target, body, embed=True)
+        return
+
+    req_nodes = extract_input_nodes(parsed_in)
+    req_name_key = extract_name_key(parsed_in)
+    session_token = _extract_flux_cookie(handler)
+
+    try:
+        with orchestrator.reserve(req_nodes, name_key=req_name_key):
+            status, resp_headers, raw_resp = _call_upstream_raw(
+                handler, upstream_target, body, embed=True
+            )
+            auto_hdr = 'skipped'
+            if status == 201:
+                try:
+                    created = json.loads(raw_resp.decode('utf-8'))
+                except ValueError:
+                    created = None
+                if (
+                    isinstance(created, dict)
+                    and type(created.get('id')) is int
+                    and created['id'] > 0
+                    and created.get('enabled') is True
+                ):
+                    actual_nodes = extract_route_nodes(created) or req_nodes
+                    orchestrator.enqueue_auto_apply(
+                        created['id'],
+                        str(created.get('name') or ''),
+                        actual_nodes,
+                        session_token=session_token,
+                    )
+                    auto_hdr = 'queued'
+            _write_buffered_response(
+                handler,
+                status,
+                resp_headers,
+                raw_resp,
+                extra_headers={'X-Pulse-Auto-Apply': auto_hdr},
+            )
+    except ReservationTimeoutError as exc:
+        _send_proxy_error(handler, 504, str(exc))
+
+
+def _handle_orchestrated_update_route(
+    handler: Any,
+    orchestrator: FluxRouteOrchestrator,
+    route_id: int,
+    upstream_target: str,
+) -> None:
+    """Inspect authoritative old_route hops, serialize update, and queue coalesced auto-apply."""
+    try:
+        body = _read_request_body(handler)
+    except ValueError as exc:
+        _send_proxy_error(handler, 413, str(exc))
+        return
+
+    parsed_in: dict[str, Any] | None = None
+    try:
+        decoded = json.loads(body.decode('utf-8')) if body else None
+        if isinstance(decoded, dict):
+            parsed_in = decoded
+    except ValueError:
+        parsed_in = None
+
+    if parsed_in is None:
+        _proxy_buffered_upstream(handler, upstream_target, body, embed=True)
+        return
+
+    auth_hdrs = _forward_auth_headers(handler)
+    pre_status, old_route = orchestrator.loopback_json(
+        'GET', f'/api/routes/{route_id}', extra_headers=auth_hdrs, timeout=5.0
+    )
+    if pre_status in (401, 403, 404):
+        msg = str(old_route.get('error') or '请求失败') if isinstance(old_route, dict) else '请求失败'
+        _send_proxy_error(handler, pre_status, msg)
+        return
+    if not isinstance(old_route, dict):
+        old_route = {}
+
+    old_nodes = extract_route_nodes(old_route)
+    new_req_nodes = extract_input_nodes(parsed_in)
+    lock_nodes = old_nodes | new_req_nodes
+    req_name_key = extract_name_key(parsed_in)
+    session_token = _extract_flux_cookie(handler)
+
+    try:
+        with orchestrator.reserve(lock_nodes, name_key=req_name_key):
+            if orchestrator.is_deleting(route_id):
+                _send_proxy_error(handler, 404, '链路已删除')
+                return
+            status, resp_headers, raw_resp = _call_upstream_raw(
+                handler, upstream_target, body, embed=True
+            )
+            auto_hdr = 'skipped'
+            if status == 200:
+                try:
+                    updated = json.loads(raw_resp.decode('utf-8'))
+                except ValueError:
+                    updated = None
+                if isinstance(updated, dict):
+                    if updated.get('enabled') is True:
+                        if is_deployable_changed(old_route, updated) or is_old_route_unhealthy(old_route):
+                            actual_nodes = extract_route_nodes(updated) or new_req_nodes or old_nodes
+                            orchestrator.enqueue_auto_apply(
+                                route_id,
+                                str(updated.get('name') or ''),
+                                actual_nodes,
+                                session_token=session_token,
+                            )
+                            auto_hdr = 'queued'
+                    else:
+                        orchestrator.cancel_pending_apply(route_id, clear_error=True)
+            _write_buffered_response(
+                handler,
+                status,
+                resp_headers,
+                raw_resp,
+                extra_headers={'X-Pulse-Auto-Apply': auto_hdr},
+            )
+    except ReservationTimeoutError as exc:
+        _send_proxy_error(handler, 504, str(exc))
+
+
+def _handle_orchestrated_route_action(
+    handler: Any,
+    orchestrator: FluxRouteOrchestrator,
+    route_id: int,
+    action: str,
+    upstream_target: str,
+) -> None:
+    """Coordinate manual apply/verify/stop/start with queued or running auto-apply tasks."""
+    try:
+        body = _read_request_body(handler)
+    except ValueError as exc:
+        _send_proxy_error(handler, 413, str(exc))
+        return
+
+    auth_hdrs = _forward_auth_headers(handler)
+    pre_status, route_obj = orchestrator.loopback_json(
+        'GET', f'/api/routes/{route_id}', extra_headers=auth_hdrs, timeout=5.0
+    )
+    if pre_status in (401, 403, 404):
+        msg = str(route_obj.get('error') or '请求失败') if isinstance(route_obj, dict) else '请求失败'
+        _send_proxy_error(handler, pre_status, msg)
+        return
+
+    if action == 'apply':
+        piggyback = orchestrator.join_or_prepare_manual_apply(route_id)
+        if piggyback is not None:
+            if not piggyback.done.wait(timeout=RESERVATION_WAIT_TIMEOUT):
+                _send_proxy_error(handler, 504, '同节点前序转发任务仍在执行中，请稍后重试')
+                return
+            _send_json_direct(handler, piggyback.status, piggyback.payload)
+            return
+    elif action in ('stop', 'start'):
+        orchestrator.cancel_pending_apply(route_id, clear_error=(action == 'stop'))
+
+    node_ids = extract_route_nodes(route_obj if isinstance(route_obj, dict) else None)
+    try:
+        with orchestrator.reserve(node_ids, all_nodes=not bool(node_ids)):
+            if orchestrator.is_deleting(route_id):
+                _send_proxy_error(handler, 404, '链路已删除')
+                return
+            status, resp_headers, raw_resp = _call_upstream_raw(
+                handler, upstream_target, body, embed=True
+            )
+            if action in ('apply', 'start') and status in (200, 207):
+                try:
+                    parsed_resp = json.loads(raw_resp.decode('utf-8'))
+                except ValueError:
+                    parsed_resp = None
+                orchestrator.record_manual_apply_outcome(route_id, status, parsed_resp)
+            elif action == 'stop' and status == 200:
+                orchestrator.cancel_pending_apply(route_id, clear_error=True)
+            _write_buffered_response(handler, status, resp_headers, raw_resp)
+    except ReservationTimeoutError as exc:
+        _send_proxy_error(handler, 504, str(exc))
+
+
+def _handle_orchestrated_reorder_routes(
+    handler: Any,
+    orchestrator: FluxRouteOrchestrator,
+    upstream_target: str,
+) -> None:
+    """Append in-flight tombstoned route IDs to PUT /api/routes/order so SQLite count checks pass."""
+    try:
+        body = _read_request_body(handler)
+    except ValueError as exc:
+        _send_proxy_error(handler, 413, str(exc))
+        return
+
+    deleting = orchestrator.deleting_ids()
+    if not deleting:
+        _proxy_buffered_upstream(handler, upstream_target, body, embed=True)
+        return
+
+    try:
+        payload = json.loads(body.decode('utf-8')) if body else None
+    except ValueError:
+        payload = None
+
+    if not isinstance(payload, dict) or not isinstance(payload.get('ids'), list):
+        _proxy_buffered_upstream(handler, upstream_target, body, embed=True)
+        return
+
+    base_ids = [rid for rid in payload['ids'] if type(rid) is int and rid not in deleting]
+    for attempt in range(2):
+        cur_deleting = sorted(orchestrator.deleting_ids())
+        seen = set(base_ids)
+        merged_ids = base_ids + [rid for rid in cur_deleting if rid not in seen]
+        patched_body = json.dumps({'ids': merged_ids}, separators=(',', ':')).encode('utf-8')
+        status, resp_headers, raw_resp = _call_upstream_raw(
+            handler, upstream_target, patched_body, embed=True
+        )
+        if status != 409 or attempt == 1:
+            _write_buffered_response(handler, status, resp_headers, raw_resp)
+            return
+
+
+def _call_upstream_raw(
+    handler: Any,
+    upstream_target: str,
+    body: bytes,
+    *,
+    embed: bool,
+) -> tuple[int, list[tuple[str, str]], bytes]:
+    """Send one buffered HTTP request to the upstream forwarder and read full response bytes."""
     up_host, up_port = _upstream_endpoint(handler.server.flux_bridge.base_url)
     client_ip, proto, fwd_host = _forwarded_meta(handler)
+    conn = http.client.HTTPConnection(up_host, up_port, timeout=180.0)
+    try:
+        conn.connect()
+        conn.putrequest(handler.command, upstream_target, skip_host=True, skip_accept_encoding=True)
+        sent_host = False
+        for k, v in handler.headers.items():
+            lk = k.lower()
+            if lk in _STRIP_REQUEST_HEADERS or lk in (
+                'content-length', 'accept-encoding', 'x-real-ip',
+                'x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host',
+            ):
+                continue
+            if lk == 'host':
+                sent_host = True
+            conn.putheader(k, v)
+        if not sent_host:
+            conn.putheader('Host', fwd_host or f'{up_host}:{up_port}')
+        conn.putheader('X-Real-IP', client_ip)
+        conn.putheader('X-Forwarded-For', client_ip)
+        conn.putheader('X-Forwarded-Proto', proto)
+        if fwd_host:
+            conn.putheader('X-Forwarded-Host', fwd_host)
+        if embed:
+            conn.putheader('X-Pulse-Embed', '1')
+            conn.putheader('X-Forwarded-Prefix', '/fl')
+        if body or handler.command in ('POST', 'PUT', 'PATCH'):
+            conn.putheader('Content-Length', str(len(body)))
+        conn.endheaders(body if body else None)
+        resp = conn.getresponse()
+        raw_resp = resp.read()
+        return resp.status, list(resp.msg.items()), raw_resp
+    except OSError:
+        return 502, [('Content-Type', 'application/json')], json.dumps(
+            {'error': '转发引擎暂不可用'}, ensure_ascii=False
+        ).encode('utf-8')
+    finally:
+        _close_quietly(conn)
+
+
+def _write_buffered_response(
+    handler: Any,
+    status: int,
+    headers: list[tuple[str, str]],
+    raw_resp: bytes,
+    *,
+    extra_headers: dict[str, str] | None = None,
+    force_no_store: bool = False,
+) -> None:
+    """Send a buffered upstream HTTP response back to the client with updated Content-Length."""
+    handler.send_response(status)
+    skip_keys = set(_STRIP_RESPONSE_HEADERS) | {'content-length'}
+    if force_no_store:
+        skip_keys |= {'cache-control', 'etag', 'last-modified'}
+    for k, v in headers:
+        if k.lower() in skip_keys:
+            continue
+        handler.send_header(k, v)
+    if force_no_store:
+        handler.send_header('Cache-Control', 'no-store')
+    for hk, hv in (extra_headers or {}).items():
+        handler.send_header(hk, hv)
+    handler.send_header('Content-Length', str(len(raw_resp)))
+    handler.end_headers()
+    if handler.command != 'HEAD' and raw_resp:
+        handler.wfile.write(raw_resp)
+
+
+def _proxy_buffered_upstream(
+    handler: Any,
+    upstream_target: str,
+    body: bytes,
+    *,
+    embed: bool,
+) -> None:
+    status, resp_headers, raw_resp = _call_upstream_raw(
+        handler, upstream_target, body, embed=embed
+    )
+    _write_buffered_response(handler, status, resp_headers, raw_resp)
+
+
+def _proxy_http(
+    handler: Any,
+    target_path: str,
+    upstream_target: str,
+    *,
+    embed: bool,
+    orchestrator: FluxRouteOrchestrator | None = None,
+) -> None:
+    try:
+        body = _read_request_body(handler)
+    except ValueError as exc:
+        _send_proxy_error(handler, 413, str(exc))
+        return
+
+    is_html_candidate = (
+        embed
+        and handler.command in ('GET', 'HEAD')
+        and not target_path.startswith(('/api/', '/assets/'))
+    )
+    needs_json_filter = (
+        embed
+        and orchestrator is not None
+        and handler.command in ('GET', 'HEAD')
+        and target_path in _FILTERED_READ_PATHS
+        and orchestrator.has_active_filters()
+    )
+
+    up_host, up_port = _upstream_endpoint(handler.server.flux_bridge.base_url)
+    client_ip, proto, fwd_host = _forwarded_meta(handler)
+
+    strip_extra = {
+        'content-length', 'x-real-ip', 'x-forwarded-for',
+        'x-forwarded-proto', 'x-forwarded-host',
+    }
+    if is_html_candidate or needs_json_filter:
+        strip_extra |= {'accept-encoding', 'if-none-match', 'if-modified-since'}
 
     conn = http.client.HTTPConnection(up_host, up_port, timeout=120.0)
     try:
@@ -286,7 +950,7 @@ def _proxy_http(handler: Any, upstream_target: str, *, embed: bool) -> None:
         sent_host = False
         for k, v in handler.headers.items():
             lk = k.lower()
-            if lk in _STRIP_REQUEST_HEADERS or lk in ('content-length', 'x-real-ip', 'x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host'):
+            if lk in _STRIP_REQUEST_HEADERS or lk in strip_extra:
                 continue
             if lk == 'host':
                 sent_host = True
@@ -311,12 +975,49 @@ def _proxy_http(handler: Any, upstream_target: str, *, embed: bool) -> None:
         return
 
     ctype = (resp.getheader('Content-Type') or '').lower()
+    cenc = (resp.getheader('Content-Encoding') or '').strip().lower()
     is_sse = resp.status == 200 and ctype.startswith('text/event-stream') and handler.command != 'HEAD'
     if is_sse:
         _detach_sse_stream(handler, conn, resp)
         return
 
     try:
+        if is_html_candidate and resp.status == 200 and ctype.startswith('text/html') and not cenc:
+            raw_html = resp.read() if handler.command != 'HEAD' else b''
+            injection = _build_head_injection()
+            if injection and raw_html:
+                m_head = _HEAD_CLOSE_RE.search(raw_html)
+                if m_head:
+                    raw_html = raw_html[:m_head.start()] + injection + raw_html[m_head.start():]
+                else:
+                    raw_html = injection + raw_html
+            _write_buffered_response(
+                handler,
+                resp.status,
+                list(resp.msg.items()),
+                raw_html,
+                force_no_store=True,
+            )
+            return
+
+        if needs_json_filter and resp.status == 200 and ctype.startswith('application/json') and not cenc and orchestrator is not None:
+            raw_json = resp.read()
+            try:
+                parsed = json.loads(raw_json.decode('utf-8'))
+                deleting_ids, syncing_ids = orchestrator.filter_snapshots()
+                sanitized = sanitize_read_payload(target_path, parsed, deleting_ids, syncing_ids)
+                out_bytes = json.dumps(sanitized, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+            except ValueError:
+                out_bytes = raw_json
+            _write_buffered_response(
+                handler,
+                resp.status,
+                list(resp.msg.items()),
+                out_bytes,
+                force_no_store=True,
+            )
+            return
+
         has_len = resp.getheader('Content-Length') is not None
         handler.send_response(resp.status)
         for k, v in resp.msg.items():
@@ -518,3 +1219,145 @@ def _proxy_websocket(handler: Any, upstream_target: str, *, embed: bool) -> None
             tracker.release(pair)
 
     threading.Thread(target=run_tunnel, name='pulse-flux-ws-tx', daemon=True).start()
+
+
+class FluxCompanionHandler(BaseHTTPRequestHandler):
+    """Dedicated HTTP/SSE/WebSocket handler for the zero-reload Caddy companion listener."""
+
+    protocol_version = 'HTTP/1.1'
+
+    def log_message(self, fmt: str, *args: object) -> None:
+        """Suppress URLs, headers, and tokens from standard error logs."""
+
+    def client_ip(self) -> str:
+        """Trust X-Real-IP / X-Forwarded-For only when connected over loopback."""
+        import ipaddress
+        peer = self.client_address[0] if self.client_address else ''
+        try:
+            is_loop = ipaddress.ip_address(peer).is_loopback
+        except ValueError:
+            is_loop = peer in ('127.0.0.1', '::1')
+        if is_loop:
+            for hdr in ('X-Real-IP', 'X-Forwarded-For'):
+                raw = (self.headers.get(hdr) or '').split(',', 1)[0].strip()
+                if raw:
+                    try:
+                        ipaddress.ip_address(raw)
+                        return raw
+                    except ValueError:
+                        pass
+        return peer or '127.0.0.1'
+
+    def session_hash(self) -> str | None:
+        """Extract SHA-256 digest of pulse_admin cookie when present."""
+        jar = SimpleCookie()
+        try:
+            jar.load(self.headers.get('Cookie') or '')
+        except CookieError:
+            return None
+        morsel = jar.get('pulse_admin')
+        if morsel and re.fullmatch(r'[A-Za-z0-9_-]{20,256}', morsel.value):
+            return hashlib.sha256(morsel.value.encode('utf-8')).hexdigest()
+        return None
+
+    def reply(self, code: int, payload: dict[str, Any]) -> None:
+        """Send a JSON response with strict security headers."""
+        raw = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(raw)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header(
+            'Content-Security-Policy',
+            "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        )
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(raw)
+
+    def dispatch(self) -> None:
+        """Route only forwarder-bound traffic; reject unrelated paths with 404."""
+        path = self.path.split('?', 1)[0]
+        if is_internal_bridge_path(path):
+            self.reply(404, {'error': '页面或接口不存在'})
+            return
+        if not getattr(self.server.flux_bridge, 'enabled', False):
+            self.reply(404, {'error': '页面或接口不存在'})
+            return
+        if has_flux_embed_headers(self.headers) or path == '/fl' or path.startswith('/fl/'):
+            route = resolve_flux_proxy_route(
+                path, has_public_asset=False, headers=self.headers
+            )
+            if route is not None:
+                handle_flux_proxy(self, route)
+                return
+        route = resolve_flux_proxy_route(path, has_public_asset=False, headers=None)
+        if route is not None:
+            handle_flux_proxy(self, route)
+            return
+        self.reply(404, {'error': '页面或接口不存在'})
+
+    def _handle_all(self) -> None:
+        try:
+            self.dispatch()
+        except (TimeoutError, ConnectionError):
+            return
+        except Exception:
+            try:
+                self.reply(500, {'error': '服务暂时异常'})
+            except (OSError, ValueError):
+                pass
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = _handle_all
+
+
+class FluxCompanionServer(ThreadingHTTPServer):
+    """Companion loopback listener allowing existing Caddy handle_path /fl/* to pass without reload."""
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, address: tuple[str, int], pulse_server: Any) -> None:
+        """Delegate all bridge, tunnel, orchestrator, and host-isolation state to pulse_server."""
+        self.pulse = pulse_server
+        super().__init__(address, FluxCompanionHandler)
+
+    @property
+    def flux_bridge(self) -> Any:
+        return self.pulse.flux_bridge
+
+    @property
+    def flux_tunnels(self) -> FluxTunnelTracker:
+        return self.pulse.flux_tunnels
+
+    @property
+    def flux_orchestrator(self) -> FluxRouteOrchestrator:
+        return self.pulse.flux_orchestrator
+
+    @property
+    def public_url(self) -> str:
+        return self.pulse.public_url
+
+    @property
+    def _admin_url(self) -> str | None:
+        return self.pulse._admin_url
+
+    @property
+    def admin_url(self) -> str:
+        return self.pulse.admin_url
+
+    def connection(self) -> Any:
+        return self.pulse.connection()
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        """Keep detached SSE and WebSocket sockets open after the handler returns."""
+        handler = None
+        try:
+            handler = self.RequestHandlerClass(request, client_address, self)
+        except Exception:
+            self.handle_error(request, client_address)
+        finally:
+            if not getattr(handler, '_sse_detached', False):
+                self.shutdown_request(request)

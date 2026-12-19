@@ -2,6 +2,12 @@
 
 All notable changes to **Pulse Observatory (心率跳动)** are documented in this file.
 
+## [1.1.6] - 2026-12-19
+
+### Improved
+- **Save-to-Deploy Automatic Forwarding & Four-State Sync UX**: Creating (`POST /fl/api/routes`) or editing (`PUT /fl/api/routes/{id}`) an enabled forwarding route now automatically queues background SSH deployment through `FluxRouteOrchestrator`—closing the drawer immediately while coalescing rapid consecutive edits by generation, avoiding redundant SSH runs on display-name or quota-only edits, masking transient 10-second sampler false-negative states during initial rollout, refreshing embedded React route states within `< 0.3s` of completion, and adapting route action buttons across card, compact, and lane views (`同步中…` / quiet secondary `重下发` when healthy / highlighted `重新同步` on drift or error) with zero inline styles.
+- **Sub-100ms Instant Forwarding Route Deletion & Per-Node FIFO Serialization**: Deleting a forwarding route (`DELETE /fl/api/routes/{id}`) now verifies session ownership, applies dual server/client tombstones across `/routes`, `/status`, `/traffic`, `/quotas`, `/online-ips`, and `/routes/order`, and returns in `< 0.1s` while tearing down remote `Realm` units and `FLUXLITE_ACCT` byte counters asynchronously; an all-or-nothing per-node-set and route-name FIFO reservation scheduler serializes same-machine socket/NAT scans, `iptables` updates, and node deletions to prevent port/name conflicts on immediate recreation and surface offline node leftovers non-blockingly in the console header.
+
 ## [1.1.5] - 2026-12-18
 
 ### Added

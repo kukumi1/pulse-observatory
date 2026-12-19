@@ -12,9 +12,10 @@ from flux_bridge import (
     FluxBridgeClient, FluxBridgeError, build_unified_install_command,
     ensure_flux_bridge_schema, reconcile_flux_links,
 )
+from flux_orchestrator import FluxRouteOrchestrator, ReservationTimeoutError
 from flux_proxy import (
-    FluxTunnelTracker, handle_flux_proxy, is_internal_bridge_path,
-    resolve_flux_proxy_route,
+    FluxCompanionServer, FluxTunnelTracker, handle_flux_proxy,
+    is_internal_bridge_path, resolve_flux_proxy_route,
 )
 from alerts import (
     AlertDispatcher, TELEGRAM_API_BASE, TG_TOKEN_RE, evaluate_block_alerts,
@@ -913,10 +914,17 @@ class PulseServer(ThreadingHTTPServer):
     @property
     def admin_url(self):
         return self._admin_url or self.public_url
-    def __init__(self, address, db, admin=None, public_url='http://127.0.0.1:8080', *, fast_lane: bool | None = None, auto_seed_cn=None, admin_url=None, admin_username='admin', admin_password=None, telegram_api_base=TELEGRAM_API_BASE, flux_bridge: FluxBridgeClient | None = None, geo_lookup_fn=None):
+    def __init__(self, address, db, admin=None, public_url='http://127.0.0.1:8080', *, fast_lane: bool | None = None, auto_seed_cn=None, admin_url=None, admin_username='admin', admin_password=None, telegram_api_base=TELEGRAM_API_BASE, flux_bridge: FluxBridgeClient | None = None, geo_lookup_fn=None, flux_proxy_bind: str | None = None, flux_proxy_port: int | None = None):
         self.db = str(db)
         self.flux_bridge = FluxBridgeClient() if flux_bridge is None else flux_bridge
         self.flux_tunnels = FluxTunnelTracker(self)
+        self.flux_orchestrator = FluxRouteOrchestrator(
+            self.flux_bridge,
+            audit_callback=self._record_flux_async_audit,
+        )
+        self.flux_bridge.on_session_revoked = self.flux_orchestrator.invalidate_session
+        self.flux_companion: FluxCompanionServer | None = None
+        self._flux_companion_thread: Thread | None = None
         self.flux_link_lock = Lock()
         self.geo_lookup_fn = _default_geo_country_lookup if geo_lookup_fn is None else geo_lookup_fn
         self.target_geo_cache: dict[str, tuple[str, float]] = {}
@@ -1146,6 +1154,22 @@ class PulseServer(ThreadingHTTPServer):
                     if nr[0] is not None and nr[1] is not None:
                         self.last_task_runs[kind_key][int(nr[0])] = int(nr[1])
         super().__init__(address, Handler)
+        comp_bind = (
+            (os.environ.get('PULSE_FLUX_PROXY_BIND', '127.0.0.1').strip() or '127.0.0.1')
+            if flux_proxy_bind is None
+            else flux_proxy_bind
+        )
+        if flux_proxy_port is None:
+            raw_comp_port = os.environ.get('PULSE_FLUX_PROXY_PORT', '0').strip()
+            comp_port = int(raw_comp_port) if raw_comp_port.isdigit() else 0
+        else:
+            comp_port = int(flux_proxy_port)
+        if comp_port > 0 and self.flux_bridge.enabled:
+            try:
+                self.start_flux_companion(comp_bind, comp_port)
+            except Exception:
+                super().server_close()
+                raise
         self.alert_dispatcher.start()
         self.sse = SseBroadcaster(self)
         if self.fast_lane:
@@ -1153,6 +1177,33 @@ class PulseServer(ThreadingHTTPServer):
             self._flush_thread.start()
         if has_pending_purge:
             self.wake_latency_purge()
+
+    def _record_flux_async_audit(self, action: str, target_name: str, detail: str) -> None:
+        """Persist non-blocking async route deletion or leftover warnings to audit_events."""
+        if self._closing:
+            return
+        try:
+            with self.connection() as c:
+                c.execute('BEGIN IMMEDIATE')
+                audit(c, action, target_name=target_name[:100], detail=detail[:240])
+        except sqlite3.Error:
+            pass
+
+    def start_flux_companion(self, bind: str = '127.0.0.1', port: int = 0) -> int:
+        """Start the optional companion forwarder proxy listener and return its bound port."""
+        if self.flux_companion is not None:
+            return int(self.flux_companion.server_port)
+        companion = FluxCompanionServer((bind, port), self)
+        th = Thread(
+            target=companion.serve_forever,
+            args=(0.05,),
+            name='pulse-flux-companion',
+            daemon=True,
+        )
+        self.flux_companion = companion
+        self._flux_companion_thread = th
+        th.start()
+        return int(companion.server_port)
 
     def _flush_loop(self):
         while not self._maint_stop.wait(3.0):
@@ -1860,18 +1911,39 @@ class PulseServer(ThreadingHTTPServer):
             self.target_counts_cache = (time.monotonic(), counts)
         return counts
     def shutdown(self):
+        if getattr(self, 'flux_companion', None) is not None:
+            try:
+                self.flux_companion.shutdown()
+            except Exception:
+                pass
         self.sse.stop()
         self.flux_tunnels.stop()
+        if hasattr(self, 'flux_orchestrator'):
+            self.flux_orchestrator.stop()
         super().shutdown()
 
     def server_close(self):
         self._closing = True
         self._maint_stop.set()
         self._purge_wake.set()
+        if getattr(self, 'flux_companion', None) is not None:
+            try:
+                self.flux_companion.shutdown()
+            except Exception:
+                pass
+            if self._flux_companion_thread is not None and self._flux_companion_thread.is_alive():
+                self._flux_companion_thread.join(timeout=1.5)
+            try:
+                self.flux_companion.server_close()
+            except Exception:
+                pass
+            self.flux_companion = None
         if hasattr(self, 'sse'):
             self.sse.stop()
         if hasattr(self, 'flux_tunnels'):
             self.flux_tunnels.stop()
+        if hasattr(self, 'flux_orchestrator'):
+            self.flux_orchestrator.stop()
         self._http_pool.shutdown(wait=True)
         if self._flush_thread is not None:
             self._flush_thread.join()
@@ -4384,8 +4456,9 @@ class Handler(BaseHTTPRequestHandler):
     def _admin_nodes(self) -> None:
         """Join FluxLite only to the admin projection, outside the public snapshot cache."""
         fb, links, _ = self._flux_inventory()
+        adj_flux_nodes = self.pulse.flux_orchestrator.adjust_node_route_counts(fb['nodes'])
         enabled = self.pulse.flux_bridge.enabled
-        by_id = {n['id']: flux_admin_data(n) for n in fb['nodes']}
+        by_id = {n['id']: flux_admin_data(n) for n in adj_flux_nodes}
         linked_ids = set(links.values())
         with self.pulse.connection() as c:
             rows, sort_cfg, traffic, quotas, _ = self.pulse._node_snapshot(c, admin=True, ordered=True)
@@ -4403,7 +4476,7 @@ class Handler(BaseHTTPRequestHandler):
             'latest_agent_version': self.pulse.latest_agent_version, 'flux_enabled': enabled,
             'flux_online': fb['online'], 'flux_public_url': fb.get('public_url', ''),
             'flux_nodes': [{'id': n['id'], 'name': n['name'], 'status': n.get('status', '')}
-                           for n in fb['nodes']],
+                           for n in adj_flux_nodes],
             'flux_unlinked_nodes': [n for fid, n in by_id.items() if fid not in linked_ids],
         })
 
@@ -4426,6 +4499,10 @@ class Handler(BaseHTTPRequestHandler):
         if link is None:
             return
         try:
+            self.pulse.flux_orchestrator.wait_for_nodes(frozenset({int(link[0])}), timeout=35.0)
+        except ReservationTimeoutError as exc:
+            raise Problem(504, str(exc)) from exc
+        try:
             result = self.pulse.flux_bridge.delete_node(link[0], force=bool(body.get('force_flux')),
                                                          auto_force_unreachable=True)
             if result.get('ok') is not True:
@@ -4446,6 +4523,7 @@ class Handler(BaseHTTPRequestHandler):
             flux_route = resolve_flux_proxy_route(
                 path,
                 has_public_asset=(path in self.server.public_bundle_assets),
+                headers=self.headers,
             )
             if flux_route is not None:
                 return handle_flux_proxy(self, flux_route)

@@ -429,6 +429,19 @@ class SinglePortFluxProxyTests(unittest.TestCase):
         self.assertEqual(body2['targets']['8.8.8.8']['country_code'], 'SG')
         self.assertEqual(lookup_calls, ['8.8.8.8'])
 
+    def test_stripped_forwarded_prefix_routes_as_embed(self) -> None:
+        resp = self._raw_http(
+            'GET',
+            '/api/subscriptions/9?z=1',
+            headers={'X-Forwarded-Prefix': '/fl'},
+        )
+        data = json.loads(resp.read().decode())
+        resp._test_conn.close()  # type: ignore[attr-defined]
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(data['path'], '/api/subscriptions/9?z=1')
+        self.assertEqual(data['embed'], '1')
+        self.assertEqual(data['prefix'], '/fl')
+
 
 if __name__ == '__main__':
     unittest.main()
