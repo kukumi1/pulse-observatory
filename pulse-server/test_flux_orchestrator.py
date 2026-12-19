@@ -37,6 +37,7 @@ class StatefulMockForwarder(ThreadingHTTPServer):
         self.valid_tokens: set[str] = {'valid_session_tok'}
         self.revoked_tokens: list[str] = []
         self.sso_seq = 0
+        self.get_route_seq = 0
 
         self.nodes: dict[int, dict[str, Any]] = {
             10: {'id': 10, 'name': 'HK-Edge', 'host': '192.0.2.10', 'ssh_port': 22, 'status': 'online'},
@@ -357,6 +358,7 @@ class StatefulMockForwarderHandler(BaseHTTPRequestHandler):
 
             if self.command == 'GET' and action is None:
                 with fwd.lock:
+                    fwd.get_route_seq += 1
                     r = fwd.routes.get(rid)
                     if not r:
                         return self._reply(404, {'error': 'route not found'})
@@ -837,9 +839,11 @@ class FluxOrchestratorTests(unittest.TestCase):
             manual_res['code'] = code
             manual_res['body'] = body
 
+        before_gets = self.fwd.get_route_seq
         th = threading.Thread(target=_call_manual_apply)
         th.start()
-        time.sleep(0.08)
+        self._wait_until(lambda: self.fwd.get_route_seq > before_gets)
+        time.sleep(0.05)
         gate.set()
         th.join(timeout=5.0)
 
@@ -854,23 +858,23 @@ class FluxOrchestratorTests(unittest.TestCase):
         self.fwd.delete_leftovers[r1['id']] = [
             {'node_id': 10, 'node_name': 'HK-Edge', 'reason': 'dial tcp timeout'}
         ]
-        gate = threading.Event()
-        self.fwd.delete_gate[r1['id']] = gate
 
         # Verify orchestrator-state authenticates and caches session
         self.assertEqual(self._req('GET', '/fl/api/pulse-orchestrator-state')[0], 200)
 
-        # Trigger delete, then immediately invalidate the user's session before upstream DELETE finishes
-        self.assertEqual(self._req('DELETE', f"/fl/api/routes/{r1['id']}")[0], 200)
-        with self.fwd.lock:
-            self.fwd.valid_tokens.discard('valid_session_tok')
-        self.bridge.revoke_sso('valid_session_tok')
+        # Hold node 10 reservation so background upstream DELETE cannot start until after
+        # the user's session is revoked (eliminating fast loopback auth-before-gate races).
+        with self.pulse.flux_orchestrator.reserve(frozenset({10})):
+            self.assertEqual(self._req('DELETE', f"/fl/api/routes/{r1['id']}")[0], 200)
+            with self.fwd.lock:
+                self.fwd.valid_tokens.discard('valid_session_tok')
+            self.bridge.revoke_sso('valid_session_tok')
 
-        # Revoked session must immediately fail orchestrator-state check (no 5s stale window)
-        self.assertEqual(self._req('GET', '/fl/api/pulse-orchestrator-state')[0], 401)
+            # Revoked session must immediately fail orchestrator-state check (no 5s stale window)
+            self.assertEqual(self._req('GET', '/fl/api/pulse-orchestrator-state')[0], 401)
 
-        # Release gate: background worker hits 401 on revoked token, auto-issues temporary SSO, deletes, and revokes temp SSO
-        gate.set()
+        # Exiting reserve({10}) unblocks background worker: it hits 401 on revoked token,
+        # auto-issues temporary SSO, deletes, and immediately revokes the temp SSO.
         self._wait_until(lambda: not self.pulse.flux_orchestrator.is_deleting(r1['id']))
         self.assertNotIn(r1['id'], self.fwd.routes)
         self.assertGreaterEqual(self.fwd.sso_seq, 1)
