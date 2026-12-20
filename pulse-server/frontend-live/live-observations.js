@@ -1956,8 +1956,8 @@ function renderRoutesBox(nodeId){
   const dirPool=all.filter(r=>(r.direction||'return')===obs.routeDir);
   if(!dirPool.length){
     const emptyDesc=obs.routeDir==='outbound'
-      ?'Agent 每 6 小时自动通过 Globalping 免费中国三网公共探针采集国内到本机的真实去程 MTR（逐跳与本机 IP 均在本地脱敏，绝不暴露）。首轮去程采集中，请稍候刷新。'
-      :'节点每 6 小时自动采集全国 31 省三网回程路由，首轮追踪完成后将自动展示（公开页面默认遮蔽逐跳 IP）。';
+      ?'在管理台「质量检测 → 回程与去程路由追踪配置」勾选该机器与覆盖省份后，Agent 将按设定周期通过 Globalping 免费中国三网公共探针采集国内到本机的真实去程 MTR（逐跳与本机 IP 均在本地脱敏，绝不暴露）。'
+      :'在管理台「质量检测 → 回程与去程路由追踪配置」勾选该机器与覆盖省份后，节点将按设定周期自动采集回程路由并在此展示（公开页面默认遮蔽逐跳 IP）。';
     return `<section class="card live-card rt-shell"><div class="rt-head"><div class="rt-head-l"><h3>${dirLabel}</h3>${dirCtl}</div></div>${modeTabs}<div class="live-unavailable"><span>⌁</span><h3>暂无${dirLabel}记录</h3><p>${emptyDesc}</p></div></section>${renderRouteChangesCard(changes,nodeId)}`;
   }
 

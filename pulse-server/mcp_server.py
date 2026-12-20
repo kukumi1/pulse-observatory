@@ -67,7 +67,7 @@ ROOT = Path(__file__).resolve().parent
 SUPPORTED_MCP_VERSIONS: tuple[str, ...] = ('2025-06-18', '2025-03-26', '2024-11-05')
 DEFAULT_MCP_VERSION = '2025-06-18'
 MCP_SERVER_NAME = 'pulse-observatory'
-MCP_SERVER_VERSION = '1.3.2'
+MCP_SERVER_VERSION = '1.3.3'
 MCP_INSTRUCTIONS = (
     '心率跳动（Pulse Observatory）原生运维与网络观测 MCP 服务。'
     '提供集群与单机实时遥测、国内三网分时/晚高峰延迟、单线程测速、去回程路由追踪、'
@@ -4198,7 +4198,7 @@ class McpRuntime:
                         'published': {'type': 'boolean', 'description': 'set_published 时的目标公开状态'},
                         'tests_config': {
                             'type': 'object',
-                            'description': '单机探针检测开关配置（route 去回程路由、ipquality IP 质量、bgp BGP/RPKI、block 封锁检测、benchmark 性能跑分；延迟与测速统一由延迟任务与质量检测配置）',
+                            'description': '单机探针检测开关配置（ipquality IP 质量、bgp BGP/RPKI、block 封锁检测、benchmark 性能跑分；延迟、测速与去回程路由追踪统一由延迟任务与质量检测配置）',
                         },
                         'also_delete_flux': {'type': 'boolean', 'description': '删除机器时是否同步从转发引擎移除，默认 true'},
                         'force_flux': {'type': 'boolean', 'description': '远端不可达时是否强制移除转发节点，默认 false'},

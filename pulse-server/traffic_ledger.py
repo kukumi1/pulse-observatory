@@ -24,13 +24,13 @@ TRAFFIC_MODE_LABELS: dict[str, str] = {
 TRAFFIC_RESET_MODES: tuple[str, ...] = ('auto', 'day', 'never')
 
 TEST_KEYS: tuple[str, ...] = (
-    'route',
     'ipquality',
     'bgp',
     'block',
     'benchmark',
 )
 LEGACY_IGNORED_TEST_KEYS: frozenset[str] = frozenset({
+    'route',
     'latency_cn',
     'latency_intl',
     'latency_custom',
@@ -337,7 +337,7 @@ def _default_tests_dict() -> dict[str, bool]:
 
 
 def parse_tests_config(raw: str | dict | None) -> dict[str, bool]:
-    """Parse per-node enabled single-machine probe flags (5 items; legacy latency/speed keys ignored)."""
+    """Parse per-node enabled single-machine probe flags (4 items; legacy route/latency/speed keys ignored)."""
     out = _default_tests_dict()
     if not raw:
         return out
@@ -382,7 +382,7 @@ def validate_tests_config(
 
 
 def serialize_tests_config(cfg: dict[str, object] | None) -> str | None:
-    """Return None if all 5 per-node tests are enabled (default), else compact JSON."""
+    """Return None if all 4 per-node tests are enabled (default), else compact JSON."""
     if not cfg:
         return None
     norm = parse_tests_config(cfg)

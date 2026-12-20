@@ -220,8 +220,8 @@ class TrafficQuotaAndTestControlTests(unittest.TestCase):
                             'rules': {'node_offline': True, 'expiry': True, 'block': True, 'route': True, 'traffic': True},
                         })
 
-                        # 1. Create enrollment preset with 10 GB 'out' (outbound-only) quota & all 5 per-node heavy probes disabled
-                        self.assertEqual(traffic_ledger.TEST_KEYS, ('route', 'ipquality', 'bgp', 'block', 'benchmark'))
+                        # 1. Create enrollment preset with 10 GB 'out' (outbound-only) quota & all 4 per-node probes disabled
+                        self.assertEqual(traffic_ledger.TEST_KEYS, ('ipquality', 'bgp', 'block', 'benchmark'))
                         limit_10g = 10 * (1024**3)
                         nat_tests = {k: False for k in traffic_ledger.TEST_KEYS}
                         enr = req('/api/admin/enrollments', {
@@ -444,9 +444,37 @@ class TrafficQuotaAndTestControlTests(unittest.TestCase):
                     }, bearer=agent_tok)
                     self.assertEqual(hb0['targets'], [])
                     self.assertFalse(hb0['speed_config']['enabled'])
-                    # Route runner remains decoupled via route_config.trace_targets even when targets == []
-                    self.assertTrue(hb0['route_config']['enabled'])
-                    self.assertEqual(len(hb0['route_config']['trace_targets']), 93)
+                    # Newly enrolled nodes default to unchecked in route_config.node_ids until explicitly opted in
+                    self.assertFalse(hb0['route_config']['enabled'])
+                    self.assertNotIn('trace_targets', hb0['route_config'])
+
+                    # Opt nid into route tracing with 2 specific targets (Jiangsu Telecom & Unicom)
+                    rt_saved = req('/api/admin/route/config', {
+                        'enabled': True,
+                        'interval': 86400,
+                        'initial_delay': 600,
+                        'protocols': ['tcp', 'icmp'],
+                        'include_outbound': True,
+                        'targets': ['江苏:电信', '江苏:联通'],
+                        'node_ids': [nid],
+                    })
+                    self.assertEqual(rt_saved['config']['node_ids'], [nid])
+                    self.assertEqual(rt_saved['config']['targets'], ['江苏:电信', '江苏:联通'])
+
+                    hb0_rt = req('/api/agent/heartbeat', {
+                        'hostname': 'fast-sc',
+                        'os': 'Debian 13',
+                        'agent_version': '2.13.0',
+                        'uptime_seconds': 55,
+                        'ipv6_configured': False,
+                    }, bearer=agent_tok)
+                    self.assertEqual(hb0_rt['targets'], [])
+                    self.assertTrue(hb0_rt['route_config']['enabled'])
+                    self.assertEqual(len(hb0_rt['route_config']['trace_targets']), 2)
+                    self.assertEqual(
+                        {(t['region'], t['carrier']) for t in hb0_rt['route_config']['trace_targets']},
+                        {('江苏', '电信'), ('江苏', '联通')},
+                    )
 
                     pub0 = req('/api/nodes')
                     self.assertEqual(pub0['cn_display'], [])
@@ -503,8 +531,9 @@ class TrafficQuotaAndTestControlTests(unittest.TestCase):
                     self.assertTrue(all(x['interval_sec'] == 5 for x in sc_targets))
                     self.assertTrue(all(int(x.get('interval_sec') or 60) == 60 for x in other_cn_targets))
                     self.assertEqual([x for x in hb['targets'] if x['category'] == 'intl'], [])
-                    # Since targets now include CN trace_enabled targets, route_config omits redundant trace_targets
-                    self.assertNotIn('trace_targets', hb['route_config'])
+                    # Even when latency targets include all 93 CN items, route_config.trace_targets stays scoped to the 2 selected route items!
+                    self.assertTrue(hb['route_config']['enabled'])
+                    self.assertEqual(len(hb['route_config']['trace_targets']), 2)
                     ct_targets = [x for x in hb['targets'] if x['category'] == 'custom']
                     self.assertEqual(len(ct_targets), 1)
                     self.assertEqual(ct_targets[0]['interval_sec'], 5)

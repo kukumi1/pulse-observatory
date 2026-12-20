@@ -315,8 +315,13 @@ a{color:inherit}h1,h2,h3,p{margin:0}h1{font-size:clamp(22px,2.4vw,28px);font-wei
 .tgt-chip-mark{font-style:normal;font-size:10.5px;font-weight:800;line-height:1}
 .tgt-intl-chip:not(.on) .tgt-chip-mark{display:none}
 .ipq-key-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:10px}
-.route-cfg-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:8px}
-.route-cfg-checks{display:flex;align-items:center;gap:18px;flex-wrap:wrap;margin-top:12px;padding-top:10px;border-top:1px solid #e6efe9}
+.route-cfg-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:8px}
+.route-cfg-checks{display:flex;align-items:center;gap:18px;flex-wrap:wrap;margin-top:12px;padding-top:10px;padding-bottom:12px;border-top:1px solid #e6efe9;border-bottom:1px dashed #dce7e2}
+.route-nodes-box{margin-top:12px}
+.route-provs-head{margin-bottom:10px}
+.route-prov-toggle{cursor:pointer;border-radius:6px;padding:2px 4px;margin:-2px -4px;transition:color .14s,background .14s}
+.route-prov-toggle:hover{color:#0e6e4f;background:#eaf6f0}
+.route-prov-toggle.is-all{color:#0c7554}
 .key-row{display:flex;gap:6px;align-items:center}
 .key-row input{flex:1;min-width:0}
 #trace-input{display:grid;gap:11px}
@@ -1407,3 +1412,19 @@ a{color:inherit}h1,h2,h3,p{margin:0}h1{font-size:clamp(22px,2.4vw,28px);font-wei
 :root[data-theme="dark"] .acc-mcp-stdio-copy strong{color:#d1fae5}
 :root[data-theme="dark"] .acc-mcp-stdio-copy span{color:#9ec0b3}
 :root[data-theme="dark"] .acc-mcp-stdio-copy code{background:rgba(16,185,129,.18);color:#6ee7b7}
+.flux-auto-attach-banner{display:flex;align-items:flex-start;gap:11px;padding:12px 14px;margin-bottom:12px;border-radius:12px;border:1px solid #bfe6d5;background:linear-gradient(180deg,#effaf4 0%,#e7f7ef 100%)}
+.flux-auto-attach-banner.is-failed{border-color:#f3c8b6;background:linear-gradient(180deg,#fff6f2 0%,#ffeee8 100%)}
+.flux-auto-dot{flex:none;width:10px;height:10px;margin-top:5px;border-radius:50%;background:#10b981;box-shadow:0 0 0 4px rgba(16,185,129,.2);animation:pulse-dot 1.4s ease-in-out infinite}
+.flux-auto-attach-banner.is-failed .flux-auto-dot{background:#e1533c;box-shadow:0 0 0 4px rgba(225,83,60,.18);animation:none}
+.flux-auto-copy{display:grid;gap:3px;min-width:0}
+.flux-auto-copy strong{font-size:13.5px;color:#0b563e;line-height:1.35}
+.flux-auto-attach-banner.is-failed .flux-auto-copy strong{color:#9e2a1b}
+.flux-auto-copy p{margin:0;font-size:12.5px;line-height:1.5}
+@keyframes pulse-dot{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.18);opacity:.65}}
+:root[data-theme="dark"] .route-cfg-checks{border-top-color:#23312c;border-bottom-color:#26342f}
+:root[data-theme="dark"] .route-prov-toggle:hover{color:#6ee7b7;background:rgba(16,185,129,.14)}
+:root[data-theme="dark"] .route-prov-toggle.is-all{color:#34d399}
+:root[data-theme="dark"] .flux-auto-attach-banner{background:rgba(16,185,129,.12);border-color:rgba(52,211,153,.32)}
+:root[data-theme="dark"] .flux-auto-copy strong{color:#6ee7b7}
+:root[data-theme="dark"] .flux-auto-attach-banner.is-failed{background:rgba(239,68,68,.12);border-color:rgba(248,113,113,.35)}
+:root[data-theme="dark"] .flux-auto-attach-banner.is-failed .flux-auto-copy strong{color:#fca5a5}

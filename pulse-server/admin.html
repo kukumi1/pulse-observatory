@@ -472,12 +472,30 @@
             <div class="route-cfg-grid">
               <label class="field"><span>新机器首次追踪延迟</span><select id="route-cfg-delay" aria-label="新机器首次追踪延迟"><option value="600">上线后 10 分钟（默认）</option><option value="300">上线后 5 分钟</option><option value="1800">上线后 30 分钟</option><option value="0">上线后立即追踪</option></select></label>
               <label class="field"><span>回程追踪协议</span><select id="route-cfg-proto" aria-label="回程追踪协议"><option value="both">TCP + ICMP 双协议</option><option value="tcp">仅 TCP（推荐）</option><option value="icmp">仅 ICMP</option></select></label>
-              <label class="field"><span>回程覆盖省份</span><select id="route-cfg-scope" aria-label="回程覆盖省份"><option value="all">全国 31 省三网</option><option value="priority">重点 5 省（川渝北上广）</option></select></label>
             </div>
             <div class="route-cfg-checks">
-              <label class="enroll-check"><input id="route-cfg-enabled" type="checkbox" checked><span>启用自动路由追踪（新机上线首跑 + 定时更新）</span></label>
+              <label class="enroll-check"><input id="route-cfg-enabled" type="checkbox" checked><span>启用自动路由追踪（已选机器上线首跑 + 定时更新）</span></label>
               <label class="enroll-check"><input id="route-cfg-outbound" type="checkbox" checked><span>同时采集免费去程路由（国内三网 → VPS，Globalping）</span></label>
             </div>
+            <div class="cn-nodes-box route-nodes-box">
+              <div class="ct-nodes-head">
+                <span class="cn-sub-title">检测机器 <small id="route-nodes-count" class="muted">（已选 0 / 0 台 · 新接入机器默认不勾选）</small></span>
+                <div class="ct-nodes-btns">
+                  <button type="button" class="btn small" data-route-node-pick="online">仅选在线</button>
+                  <button type="button" class="btn small" data-route-node-pick="all">全选机器</button>
+                  <button type="button" class="btn small" data-route-node-pick="none">清空机器</button>
+                </div>
+              </div>
+              <div id="route-cfg-node-chips" class="ct-chip-pool" role="group" aria-label="选择参与自动路由追踪的机器"></div>
+            </div>
+            <div class="ct-nodes-head route-provs-head">
+              <span class="cn-sub-title">回程与去程覆盖省份 <small id="route-targets-count" class="muted">（已选 93 / 93 个端点 · 默认全选全国 31 省三网，点击省名可整省切换）</small></span>
+              <div class="ct-nodes-btns">
+                <button type="button" class="btn small" data-route-preset="all">全选全国三网</button>
+                <button type="button" class="btn small" data-route-preset="clear">清空</button>
+              </div>
+            </div>
+            <div id="route-cfg-grid" class="speed-cfg-grid" role="group" aria-label="回程与去程追踪省份与运营商"></div>
           </div>
         </section>
         <section class="panel sched-queue-panel" id="sched-queue-panel" hidden>
@@ -1255,7 +1273,7 @@
           </div>
           <div class="field field-span">
             <div class="tests-cfg-head">
-              <span class="tests-cfg-label">监控测试项目 <small id="edit-tests-count" class="tests-count-pill">全部启用 5 / 5</small></span>
+              <span class="tests-cfg-label">监控测试项目 <small id="edit-tests-count" class="tests-count-pill">全部启用 4 / 4</small></span>
               <div class="ov-seg tests-preset-btns" role="group" aria-label="测试项目快捷预设">
                 <button type="button" class="ov-seg-btn on" data-tests-preset="edit:all" aria-pressed="true">全部测试</button>
                 <button type="button" class="ov-seg-btn" data-tests-preset="edit:nat" aria-pressed="false">NAT / 省流</button>
@@ -1263,13 +1281,12 @@
               </div>
             </div>
             <div class="tests-chk-grid" role="group" aria-label="单机启用的测试项目">
-              <label class="test-chk-item"><input type="checkbox" data-test-chk="edit" data-test-key="route" checked><span>去回程路由追踪</span></label>
               <label class="test-chk-item"><input type="checkbox" data-test-chk="edit" data-test-key="ipquality" checked><span>IP 质量与解锁</span></label>
               <label class="test-chk-item"><input type="checkbox" data-test-chk="edit" data-test-key="bgp" checked><span>BGP 路由与 RPKI</span></label>
               <label class="test-chk-item"><input type="checkbox" data-test-chk="edit" data-test-key="block" checked><span>IP 封锁检测</span></label>
               <label class="test-chk-item"><input type="checkbox" data-test-chk="edit" data-test-key="benchmark" checked><span>硬件性能跑分</span></label>
             </div>
-            <small class="field-hint">延迟检测（自定义 / 全国三网 / 国际节点）与单线程三网测速已统一收归「延迟任务」与「质量检测」面板按需开启，默认全部不检测。</small>
+            <small class="field-hint">延迟检测（自定义 / 全国三网 / 国际节点）请前往「延迟任务」配置；单线程三网测速与去回程路由追踪请前往「质量检测」统一配置。</small>
           </div>
           <section id="edit-flux-section" class="field-span flux-form" hidden>
             <div class="flux-section-head"><h3>转发连接与端口池</h3><span id="edit-flux-status" class="badge neutral"></span></div>
@@ -1427,6 +1444,13 @@
       <button class="icon-btn" type="button" data-close="flux-attach-dialog" aria-label="关闭">×</button>
     </div>
     <div class="modal-body">
+      <div id="flux-attach-auto-box" class="flux-auto-attach-banner" role="status" aria-live="polite" hidden>
+        <span id="flux-attach-auto-dot" class="flux-auto-dot" aria-hidden="true"></span>
+        <div class="flux-auto-copy">
+          <strong id="flux-attach-auto-title">正在通过在线探针自动开启转发…</strong>
+          <p id="flux-attach-auto-desc" class="muted">已向该机器在线探针下发转发激活指令，将在后台自动安装免密 SSH 公钥与 Realm 转发内核（无需手动复制命令），完成后自动接入 SSH 终端并关闭窗口。</p>
+        </div>
+      </div>
       <div class="enroll-tabs" role="tablist" aria-label="开启转发方式">
         <button type="button" class="enroll-tab on" data-attach-tab="command" role="tab" aria-selected="true" aria-controls="flux-attach-pane-command">单行命令激活</button>
         <button type="button" class="enroll-tab" data-attach-tab="ssh" role="tab" aria-selected="false" aria-controls="flux-attach-pane-ssh">SSH 免登一键激活</button>
@@ -1589,7 +1613,7 @@
             </div>
             <div class="field field-span">
               <div class="tests-cfg-head">
-                <span class="tests-cfg-label">监控测试项目 <small id="preset-tests-count" class="tests-count-pill">全部启用 5 / 5</small></span>
+                <span class="tests-cfg-label">监控测试项目 <small id="preset-tests-count" class="tests-count-pill">全部启用 4 / 4</small></span>
                 <div class="ov-seg tests-preset-btns" role="group" aria-label="测试项目快捷预设">
                   <button type="button" class="ov-seg-btn on" data-tests-preset="preset:all" aria-pressed="true">全部测试</button>
                   <button type="button" class="ov-seg-btn" data-tests-preset="preset:nat" aria-pressed="false">NAT / 省流</button>
@@ -1597,13 +1621,12 @@
                 </div>
               </div>
               <div class="tests-chk-grid" role="group" aria-label="接入后启用的测试项目">
-                <label class="test-chk-item"><input type="checkbox" data-test-chk="preset" data-test-key="route" checked><span>去回程路由追踪</span></label>
                 <label class="test-chk-item"><input type="checkbox" data-test-chk="preset" data-test-key="ipquality" checked><span>IP 质量与解锁</span></label>
                 <label class="test-chk-item"><input type="checkbox" data-test-chk="preset" data-test-key="bgp" checked><span>BGP 路由与 RPKI</span></label>
                 <label class="test-chk-item"><input type="checkbox" data-test-chk="preset" data-test-key="block" checked><span>IP 封锁检测</span></label>
                 <label class="test-chk-item"><input type="checkbox" data-test-chk="preset" data-test-key="benchmark" checked><span>硬件性能跑分</span></label>
               </div>
-              <small class="field-hint">延迟检测（自定义 / 全国三网 / 国际节点）与单线程三网测速请在接入后前往「延迟任务」与「质量检测」按需勾选，默认全部不检测。</small>
+              <small class="field-hint">延迟检测（自定义 / 全国三网 / 国际节点）请前往「延迟任务」配置；单线程三网测速与去回程路由追踪请在接入后前往「质量检测」统一配置。</small>
             </div>
           </div>
           <div class="enroll-preset-foot">
@@ -1753,34 +1776,6 @@
         <div id="task-node-search-wrap" class="task-node-search" hidden><input id="task-node-search" type="search" placeholder="筛选节点名称、地区或分组" autocomplete="off" aria-label="筛选目标机器"></div>
         <div id="task-node-grid" class="task-node-grid" role="group" aria-label="可选目标机器"></div>
         <p id="task-node-empty" class="empty" hidden></p>
-      </section>
-      <section class="task-section" id="task-route-scope" hidden>
-        <div class="task-section-head">
-          <div class="task-section-title"><h3>2. 选择追踪范围</h3><span id="task-scope-count" class="task-count-pill">全国 · 三网</span></div>
-          <div class="task-quick-btns">
-            <button type="button" class="btn small" data-scope-preset="all">全国</button>
-            <button type="button" class="btn small" data-scope-preset="sc">四川</button>
-            <button type="button" class="btn small" data-scope-preset="cy">川渝</button>
-            <button type="button" class="btn small" data-scope-preset="bsg">北上广</button>
-            <button type="button" class="btn small" data-scope-preset="jzh">江浙沪</button>
-          </div>
-        </div>
-        <div class="scope-row">
-          <span class="scope-label">运营商</span>
-          <div class="scope-chips" id="task-scope-carriers" role="group" aria-label="追踪运营商">
-            <button type="button" class="scope-chip is-ct" data-scope-carrier="电信" aria-pressed="false">电信</button>
-            <button type="button" class="scope-chip is-cu" data-scope-carrier="联通" aria-pressed="false">联通</button>
-            <button type="button" class="scope-chip is-cm" data-scope-carrier="移动" aria-pressed="false">移动</button>
-          </div>
-          <span class="scope-label">协议</span>
-          <div class="scope-chips" role="radiogroup" aria-label="追踪协议">
-            <button type="button" class="scope-chip" data-scope-proto="both" aria-pressed="true">TCP + ICMP</button>
-            <button type="button" class="scope-chip" data-scope-proto="tcp" aria-pressed="false">仅 TCP</button>
-            <button type="button" class="scope-chip" data-scope-proto="icmp" aria-pressed="false">仅 ICMP</button>
-          </div>
-        </div>
-        <div class="scope-prov-grid" id="task-scope-provinces" role="group" aria-label="追踪省份"></div>
-        <p class="scope-hint" id="task-scope-hint">不选省份 = 全国 31 省；不选运营商 = 三网全部。只追踪所选范围，约 20～60 秒出结果。</p>
       </section>
       <section class="task-section">
         <div class="task-section-head">

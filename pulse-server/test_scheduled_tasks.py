@@ -144,7 +144,7 @@ def run_tests() -> None:
             _, listed3 = _req(base, '/api/admin/scheduled-tasks', token=admin_key)
             assert all(t['node_id'] != n1 for t in listed3['tasks']), listed3  # type: ignore[union-attr]
 
-            # 8. Config save with optional node_ids triggers only those nodes
+            # 8. Config save with legacy node_ids triggers only those nodes; new targets + node_ids persists cleanly
             code, cfg_res = _req(
                 base,
                 '/api/admin/route/config',
@@ -155,6 +155,25 @@ def run_tests() -> None:
             _, hb2_cfg = _req(base, '/api/agent/heartbeat', body={'hostname': 'Node-Beta'}, token=tok2)
             assert int(hb2_cfg['route_config']['trigger_at']) > 0, hb2_cfg  # type: ignore[index]
             assert hb2_cfg['route_config']['trigger_filter'] == {}, hb2_cfg  # type: ignore[index]
+
+            code, cfg_new = _req(
+                base,
+                '/api/admin/route/config',
+                body={
+                    'enabled': True,
+                    'interval': 86400,
+                    'initial_delay': 300,
+                    'protocols': ['tcp'],
+                    'include_outbound': True,
+                    'targets': ['江苏:电信', '浙江:移动'],
+                    'node_ids': [n2],
+                    'trigger_all': False,
+                },
+                token=admin_key,
+            )
+            assert code == 200 and cfg_new['triggered'] == 0, cfg_new
+            assert cfg_new['config']['targets'] == ['江苏:电信', '浙江:移动'], cfg_new  # type: ignore[index]
+            assert cfg_new['config']['node_ids'] == [n2], cfg_new  # type: ignore[index]
 
             # 9. Scoped quick route test (provinces / carriers / protocol) reaches only the target node
             code, scoped = _req(

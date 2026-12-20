@@ -2,6 +2,18 @@
 
 All notable changes to **Pulse Observatory (心率跳动)** are documented in this file.
 
+## [1.3.3] - 2026-12-21
+
+### Added
+- **Zero-Touch Online Agent Forwarding Activation (`ForwardEnrollRunner` · Agent `v2.13.0`)**: Clicking **Enable Forwarding (`＋ 开启转发`)** on an online probe-enrolled machine now automatically dispatches a one-time `/fl` enrollment task over the `pulse-agent` heartbeat channel—seamlessly triggering an in-place OTA upgrade first when the node runs an older agent (`< 2.13.0`), installing the passwordless SSH key and `Realm` binary in the background without shell-string concatenation, binding the machine automatically upon `/api/agent/forward-enroll` callback, and making it immediately available in **Web SSH Terminal**, **Forwarding Routes**, and **Proxy Nodes** with zero manual command pasting or SSH password entry.
+
+### Improved
+- **Unified Route Tracing Control (`选机器 + 全国 31 省 × 三网网格`) & `4 / 4` Baseline Machine Probes**: Removed `route` (`去回程路由追踪`) from Add/Edit Machine dialogs (retaining 4 purely machine-intrinsic probes: `ipquality`, `bgp`, `block`, `benchmark`); upgraded **Quality Checks → Return & Outbound Route Tracing** with machine selection pills and a full **31-province × 3-carrier** checkbox grid (defaulting to all 93 targets selected, seamlessly migrating existing route-enabled machines on upgrade, and unlocking full IPv4/IPv6 dual-stack tracing across any selected province), while removing the duplicate `2. 选择追踪范围` section from the **Targeted Run / Schedule (`选机 / 定时`)** modal.
+- **Primary CTA Batch Selection Button on Proxy Nodes**: Upgraded the `批量选择` toggle button under **Proxy Nodes (`代理节点`)** to match the solid primary pill CTA (`btn primary` + multi-select icon) and right-edge alignment of `+ 创建节点`.
+
+### Fixed
+- **Automatic `/fl` Mount Path Self-Healing for Forwarding Enrollment URLs**: Automatically normalizes empty or root-only same-origin `PULSE_FLUX_PUBLIC_URL` values to `<admin_url>/fl` on startup, preventing `404` responses on `/enroll.sh` during bare-metal or dual-domain deployments and ensuring one-click unified machine enrollment installs both forwarding (Web SSH + Realm) and probe capabilities in a single run.
+
 ## [1.3.2] - 2026-12-21
 
 ### Improved

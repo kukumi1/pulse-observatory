@@ -1735,7 +1735,31 @@
         tools.dataset.pulseInjected = '1';
         const modeBtn = document.createElement('button');
         modeBtn.type = 'button';
-        modeBtn.className = 'btn sm ghost pulse-sb-mode-toggle';
+        modeBtn.className = 'btn primary pulse-sb-mode-toggle';
+        const svgNs = 'http://www.w3.org/2000/svg';
+        const ico = document.createElementNS(svgNs, 'svg');
+        ico.setAttribute('width', '15');
+        ico.setAttribute('height', '15');
+        ico.setAttribute('viewBox', '0 0 24 24');
+        ico.setAttribute('fill', 'none');
+        ico.setAttribute('stroke', 'currentColor');
+        ico.setAttribute('stroke-width', '2.1');
+        ico.setAttribute('stroke-linecap', 'round');
+        ico.setAttribute('stroke-linejoin', 'round');
+        ico.setAttribute('aria-hidden', 'true');
+        const rect = document.createElementNS(svgNs, 'rect');
+        rect.setAttribute('x', '3');
+        rect.setAttribute('y', '3');
+        rect.setAttribute('width', '18');
+        rect.setAttribute('height', '18');
+        rect.setAttribute('rx', '4');
+        const poly = document.createElementNS(svgNs, 'polyline');
+        poly.setAttribute('points', '8.5 12.2 11 14.8 15.8 9.6');
+        ico.append(rect, poly);
+        const lbl = document.createElement('span');
+        lbl.className = 'pulse-sb-mode-lbl';
+        lbl.textContent = '批量选择';
+        modeBtn.append(ico, lbl);
         modeBtn.addEventListener('click', () => {
           if (sbBatchMode || sbSelectedIds.size > 0) {
             sbBatchMode = false;
@@ -1755,8 +1779,9 @@
         const shouldHide = managedCount === 0 && !selecting;
         if (modeBtn.hidden !== shouldHide) modeBtn.hidden = shouldHide;
         setClassFlag(modeBtn, 'active', selecting);
+        const lblEl = modeBtn.querySelector('.pulse-sb-mode-lbl') || modeBtn;
         setTextIfChanged(
-          modeBtn,
+          lblEl,
           selecting
             ? (sbSelectedIds.size > 0 ? `退出批量 (${sbSelectedIds.size})` : '退出批量')
             : '批量选择'

@@ -1110,6 +1110,19 @@ class PulseServer(ThreadingHTTPServer):
         self.admin_digest = digest(admin) if (isinstance(admin, str) and admin) else None
         self.public_url = public_url.rstrip('/')
         self._admin_url = admin_url.rstrip('/') if admin_url else None
+        if self.flux_bridge.enabled:
+            fb_pub = (self.flux_bridge.public_url or '').strip().rstrip('/')
+            if not fb_pub:
+                self.flux_bridge.public_url = f'{self.admin_url}/fl'
+            else:
+                fb_sp = urlsplit(fb_pub)
+                fb_origin = f'{fb_sp.scheme.lower()}://{fb_sp.netloc.lower()}'
+                known_origins = {
+                    f'{urlsplit(u).scheme.lower()}://{urlsplit(u).netloc.lower()}'
+                    for u in (self.admin_url, self.public_url) if u
+                }
+                if fb_origin in known_origins and not fb_sp.path.rstrip('/'):
+                    self.flux_bridge.public_url = f'{self.admin_url}/fl'
         self.initial_credentials: tuple[str, str] | None = None
         self.login_failures: dict[str, list[float]] = {}
         self.global_login_failures: list[float] = []
@@ -1123,6 +1136,7 @@ class PulseServer(ThreadingHTTPServer):
         self.route_trigger_opts = {}
         self.block_triggers = {}
         self.agent_upgrade_triggers = {}
+        self.forward_enroll_tasks: dict[int, dict[str, object]] = {}
         self.last_task_runs: dict[str, dict[int, int]] = {
             'speedtest': {},
             'ipquality': {},
@@ -1298,6 +1312,38 @@ class PulseServer(ThreadingHTTPServer):
                             )
                 c.execute(
                     "INSERT INTO app_settings(key,value) VALUES('migrated_24h_speed_route_v1','1') "
+                    'ON CONFLICT(key) DO UPDATE SET value=excluded.value'
+                )
+            if not c.execute("SELECT 1 FROM app_settings WHERE key='migrated_route_nodes_v1'").fetchone():
+                existing_node_rows = c.execute('SELECT id, tests_config_json FROM nodes ORDER BY id').fetchall()
+                if existing_node_rows:
+                    rc_raw_row = c.execute("SELECT value FROM app_settings WHERE key='route_config'").fetchone()
+                    has_saved_nids = False
+                    if rc_raw_row:
+                        try:
+                            rc_raw_obj = json.loads(rc_raw_row['value'])
+                            has_saved_nids = isinstance(rc_raw_obj, dict) and isinstance(rc_raw_obj.get('node_ids'), list)
+                        except ValueError:
+                            has_saved_nids = False
+                    if not has_saved_nids:
+                        rc_cur = load_route_config(c)
+                        migrated_nids: list[int] = []
+                        for nrow in existing_node_rows:
+                            raw_tc = nrow['tests_config_json']
+                            route_was_on = True
+                            if raw_tc:
+                                try:
+                                    tc_obj = json.loads(raw_tc)
+                                    if isinstance(tc_obj, dict) and tc_obj.get('route') is False:
+                                        route_was_on = False
+                                except ValueError:
+                                    pass
+                            if route_was_on:
+                                migrated_nids.append(int(nrow['id']))
+                        rc_cur['node_ids'] = migrated_nids
+                        save_route_config(c, rc_cur)
+                c.execute(
+                    "INSERT INTO app_settings(key,value) VALUES('migrated_route_nodes_v1','1') "
                     'ON CONFLICT(key) DO UPDATE SET value=excluded.value'
                 )
             c.execute('INSERT OR IGNORE INTO node_id_counter SELECT 1, max(COALESCE((SELECT max(id) FROM nodes),0),COALESCE((SELECT max(node_id) FROM audit_events),0))')
@@ -1724,6 +1770,7 @@ class PulseServer(ThreadingHTTPServer):
         targets, scfg, icfg, rcfg, bcfg, cn_cfg, intl_cfg, global_ota_ts = settings
         node_tests_cfg = parse_tests_config(row['tests_config_json'])
         is_quota_exhausted = bool(quota and quota['exhausted'])
+        now_ts = int(time.time())
         with self.live_lock:
             route_trigger_filter=dict(self.route_trigger_opts.get(row['id']) or {})
             trigger_at=self.speed_triggers.get(row['id'],0)
@@ -1739,6 +1786,11 @@ class PulseServer(ThreadingHTTPServer):
                 upg_trigger_at=0
             else:
                 upg_trigger_at=max(self.agent_upgrade_triggers.get(row['id'],0), global_ota_ts)
+            raw_ft = self.forward_enroll_tasks.get(row['id'])
+            if raw_ft and int(raw_ft.get('expires_at', 0)) <= now_ts and raw_ft.get('status') in ('queued', 'dispatched'):
+                self.forward_enroll_tasks.pop(row['id'], None)
+                raw_ft = None
+            fwd_task = dict(raw_ft) if raw_ft else None
         is_https=self.public_url.startswith('https://')
         stagger_sec=((int(row['id'])*47)%540) if is_https else 0
         if is_quota_exhausted:
@@ -1751,7 +1803,7 @@ class PulseServer(ThreadingHTTPServer):
             route_cfg={
                 'enabled':False,'interval':int(rcfg['interval']),'initial_delay':int(rcfg['initial_delay']),
                 'include_outbound':bool(rcfg['include_outbound']),'protocols':list(rcfg['protocols']),
-                'scope':str(rcfg['scope']),'trigger_at':0,'last_run_at':node_last_runs['route'],'stagger_sec':stagger_sec,'trigger_filter':{},
+                'trigger_at':0,'last_run_at':node_last_runs['route'],'stagger_sec':stagger_sec,'trigger_filter':{},
             }
             block_cfg={'enabled':False,'interval':int(bcfg.get('interval', BLOCK_DEFAULT_INTERVAL)),'trigger_at':0,'last_run_at':node_last_runs['block'],'stagger_sec':stagger_sec,'targets_v4':[],'targets_v6':[]}
         else:
@@ -1778,8 +1830,20 @@ class PulseServer(ThreadingHTTPServer):
             ipq_on = bool(node_tests_cfg['ipquality'])
             bench_on = bool(node_tests_cfg['benchmark'])
             bgp_on = bool(node_tests_cfg['bgp'])
-            route_on = bool(node_tests_cfg['route'])
             block_on = bool(node_tests_cfg['block'])
+            route_node_set = {int(x) for x in (rcfg.get('node_ids') or []) if type(x) is int}
+            route_target_set = set(rcfg.get('targets') or [])
+            selected_cn_trace_targets = [
+                t for t in raw_cn_trace_targets
+                if f"{t.get('region')}:{t.get('carrier')}" in route_target_set
+            ]
+            trace_pool = (
+                raw_cn_trace_targets
+                if (route_trigger_at > 0 and route_trigger_filter)
+                else selected_cn_trace_targets
+            )
+            node_in_route = int(row['id']) in route_node_set
+            route_auto_on = bool(rcfg['enabled']) and node_in_route and bool(selected_cn_trace_targets)
             speed_targets = speed_targets_payload(scfg['targets'])
             speed_cfg={
                 'enabled': is_https and scfg['enabled'] and bool(speed_targets),
@@ -1814,21 +1878,20 @@ class PulseServer(ThreadingHTTPServer):
                 'last_run_at': node_last_runs['bgp'],
                 'stagger_sec': stagger_sec,
             }
+            eff_route_trigger = route_trigger_at if (trace_pool or not raw_cn_trace_targets) else 0
             route_cfg={
-                'enabled': bool(rcfg['enabled']) and route_on,
+                'enabled': route_auto_on,
                 'interval': int(rcfg['interval']),
                 'initial_delay': int(rcfg['initial_delay']),
                 'include_outbound': bool(rcfg['include_outbound']),
                 'protocols': list(rcfg['protocols']),
-                'scope': str(rcfg['scope']),
-                'trigger_at': route_trigger_at if route_on else 0,
+                'trigger_at': eff_route_trigger,
                 'last_run_at': node_last_runs['route'],
                 'stagger_sec': stagger_sec,
-                'trigger_filter': route_trigger_filter if route_on else {},
+                'trigger_filter': route_trigger_filter,
             }
-            if route_on and (bool(rcfg['enabled']) or route_trigger_at > 0):
-                if raw_cn_trace_targets and not any(t.get('trace_enabled') for t in targets):
-                    route_cfg['trace_targets'] = raw_cn_trace_targets
+            if trace_pool and (route_auto_on or eff_route_trigger > 0):
+                route_cfg['trace_targets'] = trace_pool
             bt_v4, bt_v6 = block_targets_for_agent(bcfg) if block_on else ([], [])
             block_cfg={
                 'enabled': bool(bcfg.get('enabled', True)) and block_on,
@@ -1850,6 +1913,23 @@ class PulseServer(ThreadingHTTPServer):
                 'sha256': self.latest_agent_sha256,
                 'trigger_at': upg_trigger_at,
             }
+        if fwd_task and fwd_task.get('status') in ('queued', 'dispatched'):
+            wait_ota = bool(
+                is_https
+                and upg_trigger_at
+                and self.latest_agent_version
+                and (not rep_ver or _parse_semver(rep_ver) < (2, 13, 0))
+            )
+            if not wait_ota:
+                hb_reply['forward_enroll'] = {
+                    'panel_url': str(fwd_task['panel_url']),
+                    'token': str(fwd_task['token']),
+                    'trigger_at': int(fwd_task['trigger_at']),
+                }
+                with self.live_lock:
+                    cur_ft = self.forward_enroll_tasks.get(row['id'])
+                    if cur_ft and cur_ft.get('token') == fwd_task.get('token') and cur_ft.get('status') == 'queued':
+                        cur_ft['status'] = 'dispatched'
         canonical = json.dumps(hb_reply, sort_keys=True, separators=(',', ':')).encode('utf-8')
         return dict(config=hb_reply, rev=hashlib.sha256(canonical).hexdigest()[:16],
                     hb_interval=5 if is_quota_exhausted else 1, allow_peer=any_lat_on)
@@ -2618,13 +2698,21 @@ def summarize_reports(rows):
             entry.setdefault('ipquality',{})[fam]={'asn':info.get('asn'),'country':info.get('country'),'registered_country':info.get('registered_country'),'ip_type':info.get('ip_type'),'source':data.get('source'),'score_count':sum(1 for v in scores.values() if v is not None),'measured_at':data.get('measured_at'),'collected_at':r['collected_at']}
     return out
 
+ROUTE_CARRIERS: tuple[str, ...] = ('电信', '联通', '移动')
+ALL_ROUTE_TARGETS: tuple[str, ...] = tuple(
+    f'{prov}:{car}' for prov in CN_PROVINCES for car in ROUTE_CARRIERS
+)
+ALL_ROUTE_TARGET_SET: frozenset[str] = frozenset(ALL_ROUTE_TARGETS)
+_LEGACY_PRIORITY_PROVS: frozenset[str] = frozenset({'四川', '重庆', '北京', '上海', '广东'})
+
 DEFAULT_ROUTE_CONFIG: dict[str, object] = {
     'enabled': True,
     'interval': 86400,
     'initial_delay': 600,
     'include_outbound': True,
     'protocols': ['tcp', 'icmp'],
-    'scope': 'all',
+    'targets': list(ALL_ROUTE_TARGETS),
+    'node_ids': [],
 }
 ALLOWED_ROUTE_INTERVALS: frozenset[int] = frozenset({0, 3600, 10800, 21600, 43200, 86400})
 ALLOWED_ROUTE_DELAYS: frozenset[int] = frozenset({0, 300, 600, 1800})
@@ -2861,11 +2949,32 @@ def serialize_scheduled_task(row: sqlite3.Row, now: int) -> dict[str, object]:
     }
 
 
+def _normalize_route_target_item(raw_item: object) -> str | None:
+    """Normalize '省:运营商' or '省运营商' into canonical '省:运营商'."""
+    if not isinstance(raw_item, str):
+        return None
+    s = raw_item.strip()
+    if s in ALL_ROUTE_TARGET_SET:
+        return s
+    for car in ROUTE_CARRIERS:
+        if s.endswith(car):
+            prov = s[:-len(car)].rstrip(':').strip()
+            cand = f'{prov}:{car}'
+            if cand in ALL_ROUTE_TARGET_SET:
+                return cand
+    return None
+
+
 def load_route_config(c: sqlite3.Connection) -> dict[str, object]:
-    """Load persisted route tracing settings with safe defaults."""
-    cfg = {
-        **DEFAULT_ROUTE_CONFIG,
-        'protocols': list(DEFAULT_ROUTE_CONFIG['protocols']),  # type: ignore[arg-type]
+    """Load persisted route tracing settings with safe defaults and legacy migration."""
+    cfg: dict[str, object] = {
+        'enabled': True,
+        'interval': 86400,
+        'initial_delay': 600,
+        'include_outbound': True,
+        'protocols': ['tcp', 'icmp'],
+        'targets': list(ALL_ROUTE_TARGETS),
+        'node_ids': [],
     }
     row = c.execute("SELECT value FROM app_settings WHERE key='route_config'").fetchone()
     if not row:
@@ -2887,8 +2996,27 @@ def load_route_config(c: sqlite3.Connection) -> dict[str, object]:
     protos = raw.get('protocols')
     if isinstance(protos, list) and protos in ALLOWED_ROUTE_PROTOCOLS:
         cfg['protocols'] = list(protos)
-    if raw.get('scope') in ('all', 'priority'):
-        cfg['scope'] = raw['scope']
+    if isinstance(raw.get('targets'), list):
+        wanted_set = set()
+        for item in raw['targets']:
+            norm_it = _normalize_route_target_item(item)
+            if norm_it:
+                wanted_set.add(norm_it)
+        cfg['targets'] = [k for k in ALL_ROUTE_TARGETS if k in wanted_set]
+    elif raw.get('scope') == 'priority':
+        cfg['targets'] = [
+            f'{p}:{car}' for p in CN_PROVINCES if p in _LEGACY_PRIORITY_PROVS for car in ROUTE_CARRIERS
+        ]
+    raw_nids = raw.get('node_ids')
+    if isinstance(raw_nids, list):
+        existing_nids = {int(r[0]) for r in c.execute('SELECT id FROM nodes').fetchall()}
+        clean_nids: list[int] = []
+        seen_nids: set[int] = set()
+        for nid in raw_nids:
+            if type(nid) is int and nid in existing_nids and nid not in seen_nids:
+                seen_nids.add(nid)
+                clean_nids.append(nid)
+        cfg['node_ids'] = clean_nids
     return cfg
 
 
@@ -2901,21 +3029,27 @@ def save_route_config(c: sqlite3.Connection, cfg: dict[str, object]) -> None:
     )
 
 
-def validate_route_config(body: dict[str, object]) -> dict[str, object]:
+def validate_route_config(
+    body: dict[str, object],
+    *,
+    c: sqlite3.Connection | None = None,
+    existing: dict[str, object] | None = None,
+) -> dict[str, object]:
     """Validate incoming admin route configuration payload."""
-    enabled = body.get('enabled', True)
+    base = existing or DEFAULT_ROUTE_CONFIG
+    enabled = body.get('enabled', base.get('enabled', True))
     if type(enabled) is not bool:
         raise ValueError('enabled 须为布尔值')
-    interval = body.get('interval', 86400)
+    interval = body.get('interval', base.get('interval', 86400))
     if type(interval) is not int or interval not in ALLOWED_ROUTE_INTERVALS:
         raise ValueError('路由追踪周期不支持')
-    initial_delay = body.get('initial_delay', 600)
+    initial_delay = body.get('initial_delay', base.get('initial_delay', 600))
     if type(initial_delay) is not int or initial_delay not in ALLOWED_ROUTE_DELAYS:
         raise ValueError('新机首次追踪延迟不支持')
-    include_outbound = body.get('include_outbound', True)
+    include_outbound = body.get('include_outbound', base.get('include_outbound', True))
     if type(include_outbound) is not bool:
         raise ValueError('include_outbound 须为布尔值')
-    raw_protos = body.get('protocols', ['tcp', 'icmp'])
+    raw_protos = body.get('protocols', base.get('protocols', ['tcp', 'icmp']))
     if isinstance(raw_protos, str):
         raw_protos = ['tcp', 'icmp'] if raw_protos == 'both' else [raw_protos]
     if not isinstance(raw_protos, list):
@@ -2923,16 +3057,57 @@ def validate_route_config(body: dict[str, object]) -> dict[str, object]:
     norm_protos = [p for p in ('tcp', 'icmp') if p in raw_protos]
     if norm_protos not in ALLOWED_ROUTE_PROTOCOLS:
         raise ValueError('至少需选择 TCP 或 ICMP 一种追踪协议')
-    scope = body.get('scope', 'all')
-    if scope not in ('all', 'priority'):
-        raise ValueError('追踪范围仅支持 all 或 priority')
+    if 'targets' in body:
+        raw_targets = body.get('targets')
+        if not isinstance(raw_targets, list):
+            raise ValueError('targets 须为列表')
+        wanted_set: set[str] = set()
+        for item in raw_targets:
+            norm_it = _normalize_route_target_item(item)
+            if not norm_it:
+                raise ValueError(f'不支持的路由追踪省份运营商：{item}')
+            wanted_set.add(norm_it)
+        norm_targets = [k for k in ALL_ROUTE_TARGETS if k in wanted_set]
+    elif 'scope' in body:
+        scope = body.get('scope')
+        if scope not in ('all', 'priority'):
+            raise ValueError('追踪范围仅支持 all 或 priority')
+        norm_targets = (
+            [f'{p}:{car}' for p in CN_PROVINCES if p in _LEGACY_PRIORITY_PROVS for car in ROUTE_CARRIERS]
+            if scope == 'priority'
+            else list(ALL_ROUTE_TARGETS)
+        )
+    else:
+        norm_targets = list(base.get('targets') or ALL_ROUTE_TARGETS)  # type: ignore[arg-type]
+    if 'node_ids' in body:
+        raw_nids = body.get('node_ids')
+        if not isinstance(raw_nids, list):
+            raise ValueError('node_ids 须为节点编号列表')
+        existing_nids = (
+            {int(r[0]) for r in c.execute('SELECT id FROM nodes').fetchall()}
+            if c is not None
+            else None
+        )
+        norm_nids: list[int] = []
+        seen_nids: set[int] = set()
+        for item in raw_nids:
+            if type(item) is not int or item < 1 or item > 10**14:
+                raise ValueError('节点编号格式无效')
+            if existing_nids is not None and item not in existing_nids:
+                raise ValueError(f'所选机器不存在（#{item}）')
+            if item not in seen_nids:
+                seen_nids.add(item)
+                norm_nids.append(item)
+    else:
+        norm_nids = list(base.get('node_ids') or [])  # type: ignore[arg-type]
     return {
         'enabled': enabled,
         'interval': interval,
         'initial_delay': initial_delay,
         'include_outbound': include_outbound,
         'protocols': norm_protos,
-        'scope': scope,
+        'targets': norm_targets,
+        'node_ids': norm_nids,
     }
 
 
@@ -4389,7 +4564,10 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _unlinked_node(c: sqlite3.Connection, nid: int) -> sqlite3.Row:
-        row = c.execute('SELECT name,public_ipv4,public_ipv6 FROM nodes WHERE id=?', (nid,)).fetchone()
+        row = c.execute(
+            'SELECT name,public_ipv4,public_ipv6,agent_hash,last_seen,agent_version FROM nodes WHERE id=?',
+            (nid,),
+        ).fetchone()
         if row is None:
             raise Problem(404, '机器不存在')
         if c.execute('SELECT 1 FROM flux_node_links WHERE pulse_node_id=?', (nid,)).fetchone():
@@ -4397,7 +4575,7 @@ class Handler(BaseHTTPRequestHandler):
         return row
 
     def _flux_attach(self, nid: int, body: dict) -> None:
-        """Issue a forwarding ticket using the last reported address when omitted."""
+        """Issue a forwarding ticket and auto-dispatch to the online Pulse Agent when available."""
         with self.pulse.connection() as c:
             row = self._unlinked_node(c, nid)
         config = body.get('flux_config') or {}
@@ -4407,13 +4585,52 @@ class Handler(BaseHTTPRequestHandler):
             config = {**config, 'host': row['public_ipv4'] or row['public_ipv6'] or ''}
         cfg = validate_flux_enroll_config(config, allow_auto=True)
         ticket = self._flux_ticket(text(body, 'name', 100) or row['name'], cfg)
+        now = int(time.time())
         with self.pulse.flux_link_lock, self.pulse.connection() as c:
             c.execute('BEGIN IMMEDIATE')
-            self._unlinked_node(c, nid)
+            row = self._unlinked_node(c, nid)
             c.execute('DELETE FROM flux_pending_tickets WHERE pulse_node_id=?', (nid,))
             c.execute('INSERT INTO flux_pending_tickets(ticket_key,flux_token,pulse_node_id,created_at) '
-                      'VALUES (?,?,?,?)', (f"attach:{nid}:{ticket['token'][:16]}", ticket['token'], nid, int(time.time())))
-        return self.reply(200, {'ok': True, 'flux_ticket': ticket, 'command': ticket['command']})
+                      'VALUES (?,?,?,?)', (f"attach:{nid}:{ticket['token'][:16]}", ticket['token'], nid, now))
+        auto_agent = body.get('auto_agent', True) is not False
+        agent_online = bool(
+            row['agent_hash'] and row['last_seen'] is not None and (now - int(row['last_seen'])) < ONLINE_SECONDS
+        )
+        auto_dispatched = False
+        upgrading_agent = False
+        panel_url = (self.pulse.flux_bridge.public_url or '').strip().rstrip('/')
+        if auto_agent and agent_online and panel_url:
+            rep_ver = row['agent_version'] or ''
+            is_https = self.pulse.public_url.startswith('https://')
+            needs_ota = bool(
+                is_https
+                and self.pulse.latest_agent_version
+                and (not rep_ver or _parse_semver(rep_ver) < (2, 13, 0))
+            )
+            with self.pulse.live_lock:
+                if needs_ota:
+                    bump_node_trigger(self.pulse.agent_upgrade_triggers, nid, now)
+                    upgrading_agent = True
+                trig_ts = max(now, int((self.pulse.forward_enroll_tasks.get(nid) or {}).get('trigger_at', 0)) + 1)
+                self.pulse.forward_enroll_tasks[nid] = {
+                    'panel_url': panel_url,
+                    'token': ticket['token'],
+                    'trigger_at': trig_ts,
+                    'expires_at': now + 900,
+                    'status': 'queued',
+                    'detail': '',
+                    'upgrading_agent': upgrading_agent,
+                }
+                auto_dispatched = True
+            self.pulse.settings_changed()
+        return self.reply(200, {
+            'ok': True,
+            'flux_ticket': ticket,
+            'command': ticket['command'],
+            'agent_online': agent_online,
+            'auto_dispatched': auto_dispatched,
+            'upgrading_agent': upgrading_agent,
+        })
 
     def _flux_ssh_deploy(self, body: dict) -> None:
         """Join the SSH result to the exact probe callback, never to a hostname or IP."""
@@ -4676,7 +4893,21 @@ class Handler(BaseHTTPRequestHandler):
         for row in rows:
             nid = row['id']
             fid = links.get(nid)
-            info = {**by_id.get(fid, {}), 'linked': True, 'flux_node_id': fid} if fid else {'linked': False}
+            if fid:
+                with self.pulse.live_lock:
+                    self.pulse.forward_enroll_tasks.pop(nid, None)
+                info = {**by_id.get(fid, {}), 'linked': True, 'flux_node_id': fid}
+            else:
+                info = {'linked': False}
+                with self.pulse.live_lock:
+                    ft = self.pulse.forward_enroll_tasks.get(nid)
+                    if ft:
+                        info['auto_attach'] = {
+                            'status': ft.get('status', ''),
+                            'detail': ft.get('detail', ''),
+                            'trigger_at': ft.get('trigger_at', 0),
+                            'upgrading_agent': bool(ft.get('upgrading_agent')),
+                        }
             nodes.append(node_json(row, True, traffic_summary=traffic.get(nid), block_summary=blocks.get(nid),
                                    latest_agent_version=self.pulse.latest_agent_version,
                                    traffic_quota=quotas.get(nid), flux_info=info if enabled else None))
@@ -5057,6 +5288,7 @@ class Handler(BaseHTTPRequestHandler):
                         self.server.route_triggers.pop(node_id,None)
                         self.server.route_trigger_opts.pop(node_id,None)
                         self.server.agent_upgrade_triggers.pop(node_id,None)
+                        self.server.forward_enroll_tasks.pop(node_id,None)
                     self.server.clear_node_peer_state(node_id)
                     self.server.clear_node_task_runs(node_id)
                     self.server.invalidate_public_nodes(clear_reports=True, clear_routes=node_id)
@@ -5091,6 +5323,37 @@ class Handler(BaseHTTPRequestHandler):
             self.server.record_task_run('block', row['id'], now)
             self.server.invalidate_public_nodes()
             return self.reply(200,{'ok':True,'families':[{'family':f['family'],'kind':f['kind'],'label':f['label']} for f in families]})
+        if method=='POST' and path=='/api/agent/forward-enroll':
+            agent=self.bearer(); body=self.body(32768)
+            with self.server.connection() as c:
+                row=c.execute('SELECT id, name FROM nodes WHERE agent_hash=?',(agent,)).fetchone()
+                if not row: raise Problem(401,'此机器的凭据无效或已撤销')
+            nid=int(row['id'])
+            tok=str(body.get('token') or '').strip()[:160]
+            ok_flag=body.get('ok') is True
+            exit_code=body.get('exit_code') if type(body.get('exit_code')) is int else -1
+            raw_detail=str(body.get('detail') or '').strip()[:400]
+            with self.server.live_lock:
+                cur_ft=self.server.forward_enroll_tasks.get(nid)
+                if cur_ft and (not tok or cur_ft.get('token') == tok):
+                    if ok_flag:
+                        cur_ft['status'] = 'completed'
+                        cur_ft['detail'] = raw_detail
+                    else:
+                        cur_ft['status'] = 'failed'
+                        cur_ft['detail'] = raw_detail or f'转发安装脚本返回退出码 {exit_code}'
+            self.server.settings_changed()
+            linked_now = False
+            if ok_flag and self.server.flux_bridge.enabled:
+                _, links_after, _ = self._flux_inventory()
+                linked_now = nid in links_after
+                if linked_now:
+                    with self.server.live_lock:
+                        self.server.forward_enroll_tasks.pop(nid, None)
+                self.server.node_changed(nid)
+            else:
+                self.server.admin_event('flux_attach_failed', nid)
+            return self.reply(200,{'ok':True,'linked':linked_now})
         if method=='POST' and path=='/api/agent/peer-probe':
             agent=self.bearer(); body=self.body(32768)
             raw_items=body.get('results')
@@ -5654,23 +5917,38 @@ class Handler(BaseHTTPRequestHandler):
                 if method=='GET':
                     with self.server.connection() as c:
                         rcfg=load_route_config(c)
-                    return self.reply(200,{'config':rcfg})
+                    return self.reply(200,{
+                        'config': rcfg,
+                        'provinces': list(CN_PROVINCES),
+                        'carriers': list(ROUTE_CARRIERS),
+                        'total_targets': len(ALL_ROUTE_TARGETS),
+                    })
                 if method=='POST':
                     body=self.body()
-                    try: cfg=validate_route_config(body)
-                    except ValueError as e: raise Problem(400,str(e)) from None
                     trigger_all=bool(body.get('trigger_all',False))
-                    raw_nids=body.get('node_ids')
-                    target_nids=parse_target_node_ids(raw_nids) if raw_nids is not None else None
+                    legacy_direct_trigger = ('targets' not in body and 'node_ids' in body and 'trigger_all' not in body)
+                    raw_trig_nids=body.get('trigger_node_ids')
+                    explicit_trig_nids=parse_target_node_ids(raw_trig_nids) if raw_trig_nids is not None else None
                     now=int(time.time())
                     with self.server.connection() as c:
                         c.execute('BEGIN IMMEDIATE')
+                        existing_rcfg=load_route_config(c)
+                        try: cfg=validate_route_config(body, c=c, existing=existing_rcfg)
+                        except ValueError as e: raise Problem(400,str(e)) from None
                         save_route_config(c,cfg)
                         audit(c,'route_config_save')
-                        if target_nids is not None:
-                            node_ids=resolve_connected_node_ids(c, target_nids)
+                        if not cfg['targets']:
+                            node_ids=[]
+                        elif explicit_trig_nids is not None:
+                            node_ids=resolve_connected_node_ids(c, explicit_trig_nids)
+                        elif legacy_direct_trigger and cfg['node_ids']:
+                            node_ids=resolve_connected_node_ids(c, list(cfg['node_ids']))  # type: ignore[arg-type]
                         elif trigger_all:
-                            node_ids=[r['id'] for r in c.execute('SELECT id FROM nodes WHERE agent_hash IS NOT NULL')]
+                            if cfg['node_ids']:
+                                ph=','.join('?' for _ in cfg['node_ids'])  # type: ignore[union-attr]
+                                node_ids=[r['id'] for r in c.execute(f'SELECT id FROM nodes WHERE agent_hash IS NOT NULL AND id IN ({ph})', tuple(cfg['node_ids']))]  # type: ignore[arg-type]
+                            else:
+                                node_ids=[]
                         else:
                             node_ids=[]
                     if node_ids:
@@ -6708,10 +6986,14 @@ class Handler(BaseHTTPRequestHandler):
                         c.execute('DELETE FROM flux_pending_tickets WHERE pulse_node_id=?', (i,))
                         c.execute('DELETE FROM flux_ssh_deployments WHERE pulse_node_id=?', (i,))
                         cn_cur = load_cn_latency_display(c)
+                        rt_cur = load_route_config(c)
                         c.execute('DELETE FROM nodes WHERE id=?',(i,))
                         if i in set(cn_cur['node_ids']):
                             cn_cur['node_ids'] = [x for x in cn_cur['node_ids'] if x != i]
                             save_cn_latency_display(c, cn_cur)
+                        if i in set(rt_cur['node_ids']):  # type: ignore[arg-type]
+                            rt_cur['node_ids'] = [x for x in rt_cur['node_ids'] if x != i]  # type: ignore[union-attr]
+                            save_route_config(c, rt_cur)
                         with self.server.live_lock:
                             self.server.live_telemetry.pop(i,None)
                             self.server.live_latencies.pop(i,None)
@@ -6723,6 +7005,7 @@ class Handler(BaseHTTPRequestHandler):
                             self.server.route_trigger_opts.pop(i,None)
                             self.server.block_triggers.pop(i,None)
                             self.server.agent_upgrade_triggers.pop(i,None)
+                            self.server.forward_enroll_tasks.pop(i,None)
                             self.server.traffic_cache = None
                             self.server.admin_traffic_cache = None
                         self.server.clear_node_peer_state(i)

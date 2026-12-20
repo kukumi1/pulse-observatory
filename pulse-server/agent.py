@@ -33,7 +33,7 @@ import urllib.parse
 import urllib.request
 import warnings
 
-VERSION = "2.12.1"
+VERSION = "2.13.0"
 INTERVAL = 1
 RETRY_MIN_DELAY = 2
 PROBE_INTERVAL = 300
@@ -1655,11 +1655,8 @@ def _collect_globalping_outbound(clean_targets, self_geo=None, only_targets=None
     if not chosen:
         return []
 
-    # Prioritize Sichuan / Chongqing / BJ / SH / GD first, up to 18 probes total (3 batches of 6)
-    ordered = sorted(
-        chosen.values(),
-        key=lambda x: (0 if x['prov'] in ('四川', '重庆') else (1 if x['prov'] in _PRIORITY_TRACE_REGIONS else 2), x['prov'], x['carrier']),
-    )[:18]
+    # Order deterministically across selected targets, up to 18 probes total (3 batches of 6)
+    ordered = sorted(chosen.values(), key=lambda x: (x['target_id'], x['prov'], x['carrier']))[:18]
 
     raw_traces = []
     for proto_name, m_opts in (
@@ -4308,12 +4305,9 @@ class RouteTraceRunner:
     def _execute_locked(self, url, token, clean, cfg, cached_ips, self_geo, scope_filter=None, quick=False):
         try_ipv6 = True if self.allow_loopback or sys.platform != 'linux' else detect_public_ipv6()
         protocols = [p for p in ('tcp', 'icmp') if p in (cfg.get('protocols') or ('tcp', 'icmp'))] or ['tcp', 'icmp']
-        scope = cfg.get('scope') if cfg.get('scope') in ('all', 'priority') else 'all'
         include_outbound = bool(cfg.get('include_outbound', True))
-        if scope_filter:
-            scope = 'all'
-            if scope_filter['protocols']:
-                protocols = list(scope_filter['protocols'])
+        if scope_filter and scope_filter['protocols']:
+            protocols = list(scope_filter['protocols'])
 
         def wanted(t):
             if not scope_filter:
@@ -4360,19 +4354,13 @@ class RouteTraceRunner:
 
         trace_jobs = []
         for t in trace_targets:
-            reg = str(t.get('region') or '')
-            if scope == 'priority' and reg and reg not in _PRIORITY_TRACE_REGIONS:
-                continue
             ips = cached_ips.get(t['id']) or _resolve_safe_ips(
                 t['host'], t['port'], allow_loopback=self.allow_loopback, try_ipv6=try_ipv6
             )
             for fam in ('ipv4', 'ipv6'):
                 if fam not in ips:
                     continue
-                if fam == 'ipv6' and reg and reg not in _PRIORITY_TRACE_REGIONS and not scope_filter:
-                    continue
-                prio = 0 if (scope_filter or reg in _PRIORITY_TRACE_REGIONS) else 1
-                trace_jobs.append((prio, t['id'], ips[fam], t['port'], fam))
+                trace_jobs.append((0, t['id'], ips[fam], t['port'], fam))
 
         if not trace_jobs:
             return
@@ -5130,6 +5118,115 @@ class SelfUpgradeRunner:
         return False
 
 
+_ANSI_ESCAPE_RE = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
+_FWD_TOKEN_RE = re.compile(r'^[A-Za-z0-9_-]{12,128}$')
+
+
+class ForwardEnrollRunner:
+    """Safely execute one-time built-in forwarder SSH key & Realm enrollment in background."""
+
+    def __init__(self, url, *, allow_loopback=None):
+        self.allow_loopback = (
+            bool(isinstance(url, str) and url.startswith('http://127.0.0.1'))
+            if allow_loopback is None
+            else bool(allow_loopback)
+        )
+        self._lock = threading.Lock()
+        self._busy = False
+        self._last_trigger = 0
+        self._done_tokens = set()
+
+    def maybe_run(self, url, agent_token, cfg):
+        if not isinstance(cfg, dict):
+            return False
+        panel_url = str(cfg.get('panel_url') or '').strip().rstrip('/')
+        enroll_tok = str(cfg.get('token') or '').strip()
+        trigger_at = cfg.get('trigger_at', 0)
+        if not panel_url or not enroll_tok or type(trigger_at) is not int or trigger_at <= 0:
+            return False
+        if not _FWD_TOKEN_RE.fullmatch(enroll_tok):
+            return False
+        valid_scheme = panel_url.startswith('https://') or (self.allow_loopback and panel_url.startswith('http://127.0.0.1'))
+        if not valid_scheme or any(ch.isspace() or ord(ch) < 32 for ch in panel_url):
+            return False
+        with self._lock:
+            if self._busy or trigger_at <= self._last_trigger or enroll_tok in self._done_tokens:
+                return False
+            self._busy = True
+            self._last_trigger = trigger_at
+        threading.Thread(
+            target=self._execute,
+            args=(url, agent_token, panel_url, enroll_tok, trigger_at),
+            name='pulse-forward-enroll',
+            daemon=True,
+        ).start()
+        return True
+
+    def _report(self, url, agent_token, enroll_tok, trigger_at, ok_flag, exit_code, detail):
+        clean_det = _ANSI_ESCAPE_RE.sub('', str(detail or '')).strip()
+        lines = [ln.strip() for ln in clean_det.splitlines() if ln.strip()]
+        summary = ' | '.join(lines[-4:])[:360] if lines else ''
+        try:
+            post(
+                url,
+                '/api/agent/forward-enroll',
+                {
+                    'token': enroll_tok,
+                    'trigger_at': trigger_at,
+                    'ok': bool(ok_flag),
+                    'exit_code': int(exit_code),
+                    'detail': summary,
+                },
+                token=agent_token,
+            )
+        except Exception:
+            pass
+
+    def _execute(self, url, agent_token, panel_url, enroll_tok, trigger_at):
+        try:
+            if sys.platform != 'linux' and not self.allow_loopback:
+                self._report(url, agent_token, enroll_tok, trigger_at, False, 1, '目标系统非 Linux，无法自动安装转发内核')
+                return
+            if hasattr(os, 'geteuid') and os.geteuid() != 0 and not self.allow_loopback:
+                self._report(url, agent_token, enroll_tok, trigger_at, False, 1, '当前探针非 root 运行，请使用单行命令或 SSH 激活')
+                return
+            req = urllib.request.Request(
+                f'{panel_url}/enroll.sh',
+                headers={'Accept': 'text/plain', 'User-Agent': f'PulseAgent/{VERSION}'},
+            )
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+            with opener.open(req, timeout=25.0) as resp:
+                if resp.status != 200:
+                    self._report(url, agent_token, enroll_tok, trigger_at, False, resp.status, f'拉取转发脚本失败 (HTTP {resp.status})')
+                    return
+                raw = resp.read(262144 + 1)
+            if not raw or len(raw) > 262144 or b'\x00' in raw or not raw.lstrip().startswith(b'#!/bin/sh'):
+                self._report(url, agent_token, enroll_tok, trigger_at, False, 1, '转发安装脚本校验未通过')
+                return
+            shell_bin = '/bin/sh' if Path('/bin/sh').is_file() else (shutil.which('sh') or '/bin/sh')
+            proc = subprocess.run(
+                [shell_bin, '-s', '--', panel_url, enroll_tok],
+                input=raw,
+                capture_output=True,
+                timeout=180.0,
+            )
+            out_txt = (proc.stdout or b'').decode('utf-8', errors='replace')
+            err_txt = (proc.stderr or b'').decode('utf-8', errors='replace')
+            combined = (out_txt + '\n' + err_txt).strip()
+            ok_flag = proc.returncode == 0
+            if ok_flag:
+                with self._lock:
+                    self._done_tokens.add(enroll_tok)
+            self._report(url, agent_token, enroll_tok, trigger_at, ok_flag, proc.returncode, combined)
+        except subprocess.TimeoutExpired:
+            self._report(url, agent_token, enroll_tok, trigger_at, False, 124, '自动安装转发内核超时，请使用下方单行命令或 SSH 激活')
+        except Exception as exc:
+            self._report(url, agent_token, enroll_tok, trigger_at, False, 1, f'自动开启转发异常：{exc}')
+        finally:
+            with self._lock:
+                self._busy = False
+
+
 _CFG_KEYS = ('targets', 'probe_interval', 'speed_config', 'ipquality_config',
              'benchmark_config', 'bgp_config', 'route_config', 'block_config')
 
@@ -5154,6 +5251,7 @@ def run(path, once):
     bgp_runner = BgpRunner(url)
     block_runner = BlockCheckRunner(url)
     ota_runner = SelfUpgradeRunner(url, path)
+    fwd_enroll_runner = ForwardEnrollRunner(url)
     cur_interval = INTERVAL
     delay = max(RETRY_MIN_DELAY, cur_interval)
     current_rev = ''
@@ -5199,6 +5297,8 @@ def run(path, once):
             # One-shot work belongs only to the current ACK.
             if not once and ack.get('agent_upgrade'):
                 ota_runner.maybe_upgrade(url, ack['agent_upgrade'])
+            if not once and ack.get('forward_enroll'):
+                fwd_enroll_runner.maybe_run(url, token, ack['forward_enroll'])
             if ack.get('peer_probes'):
                 peer_runner.run_tasks(url, token, ack['peer_probes'], blocking=once)
             obs_targets = cached_cfg.get('targets') or []
@@ -5210,11 +5310,12 @@ def run(path, once):
                 )
             if not once:
                 rcfg_cur = cached_cfg.get('route_config')
-                r_targets = obs_targets
-                if not any(isinstance(t, dict) and t.get('trace_enabled') for t in r_targets):
-                    fb_targets = rcfg_cur.get('trace_targets') if isinstance(rcfg_cur, dict) else None
-                    if isinstance(fb_targets, list) and fb_targets:
-                        r_targets = fb_targets
+                if isinstance(rcfg_cur, dict) and 'trace_targets' in rcfg_cur:
+                    r_targets = rcfg_cur.get('trace_targets') or []
+                elif isinstance(rcfg_cur, dict) and (rcfg_cur.get('enabled') or int(rcfg_cur.get('trigger_at') or 0) > 0):
+                    r_targets = obs_targets
+                else:
+                    r_targets = []
                 if r_targets:
                     route_runner.run_if_due(
                         url, token, r_targets,

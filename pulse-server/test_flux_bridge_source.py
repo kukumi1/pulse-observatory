@@ -748,7 +748,8 @@ class FluxBridgeTests(unittest.TestCase):
                   'via_node_id': 15, 'port_start': 10001, 'port_end': 20000,
                   'install_agent': False, 'skip_udp_probe': True}
         payload = {'access_mode': 'forward_only', 'name': 'Private', 'group_name': 'US',
-                   'traffic_config': {'limit_bytes': 1024**3}, 'tests_config': {'route': False, 'latency_cn': False}}
+                   'traffic_config': {'limit_bytes': 1024**3},
+                   'tests_config': {'benchmark': False, 'route': False, 'latency_cn': False}}
         for key, invalid in [('host', ' bad.test'), ('ssh_user', '  '), ('ssh_port', True),
                              ('install_agent', 'false'), ('skip_udp_probe', 1), ('via_node_id', False)]:
             with self.subTest(key=key):
@@ -759,7 +760,8 @@ class FluxBridgeTests(unittest.TestCase):
         asset = self.request(NODES)['nodes'][0]
         self.assertEqual(asset['group_name'], 'US')
         self.assertEqual(asset['traffic_config']['limit_bytes'], 1024**3)
-        self.assertFalse(asset['tests_config']['route'])
+        self.assertFalse(asset['tests_config']['benchmark'])
+        self.assertNotIn('route', asset['tests_config'])
         self.assertNotIn('latency_cn', asset['tests_config'])
         self.assertEqual(self.request('/api/nodes')['nodes'], [])
 
@@ -785,6 +787,150 @@ class FluxBridgeTests(unittest.TestCase):
         self.request(ENROLL, {'access_mode': 'full'}, 400)
         self.assertFalse(self.request(NODES)['flux_enabled'])
         self.assertEqual((self.mock.issued, self.mock.listed), (0, 0))
+
+    def test_same_origin_fl_normalization_and_online_agent_auto_attach(self) -> None:
+        """Normalize missing /fl suffix on same-origin bridge URLs and auto-attach online agents."""
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Empty or root-only same-origin bridge public_url auto-normalizes to <admin_url>/fl
+            b_empty = FluxBridgeClient(base_url=self.url, secret=SECRET, public_url='')
+            with server.PulseServer(
+                ('127.0.0.1', 0),
+                Path(tmp) / 'n1.db',
+                'pw-123456789012',
+                'https://pub.example.test',
+                admin_url='https://adm.example.test',
+                flux_bridge=b_empty,
+                auto_seed_cn=False,
+            ) as s1:
+                self.assertEqual(s1.flux_bridge.public_url, 'https://adm.example.test/fl')
+
+            b_root = FluxBridgeClient(base_url=self.url, secret=SECRET, public_url='https://adm.example.test')
+            with server.PulseServer(
+                ('127.0.0.1', 0),
+                Path(tmp) / 'n2.db',
+                'pw-123456789012',
+                'https://pub.example.test',
+                admin_url='https://adm.example.test',
+                flux_bridge=b_root,
+                auto_seed_cn=False,
+            ) as s2:
+                self.assertEqual(s2.flux_bridge.public_url, 'https://adm.example.test/fl')
+
+        # 2. Online agent with older version (2.12.1) under HTTPS auto-queues OTA first, then receives forward_enroll & links
+        self.login()
+        enr = self.request(ENROLL, {'access_mode': 'probe_only', 'name': 'MiaoMiao-2'})
+        reg = self.agent_post('/api/agent/enroll', {'token': enr['token'], 'hostname': 'miaomiao-2'})
+        nid = int(reg['id'])
+        atok = str(reg['token'])
+        self.agent_post(
+            '/api/agent/heartbeat',
+            {'hostname': 'miaomiao-2', 'os': 'Debian 13', 'agent_version': '2.12.1', 'uptime_seconds': 120},
+            bearer=atok,
+        )
+
+        local_base = f'http://127.0.0.1:{self.srv.server_port}'
+        with patch.object(self.srv, 'public_url', 'https://pulse.example.test'):
+            att_req = urllib.request.Request(
+                f'{local_base}{NODES}/{nid}/flux-enroll',
+                data=b'{}',
+                headers={'Content-Type': 'application/json', 'Origin': 'https://pulse.example.test'},
+            )
+            with self.browser.open(att_req, timeout=8) as r:
+                att = json.loads(r.read().decode('utf-8'))
+            self.assertTrue(att['agent_online'])
+            self.assertTrue(att['auto_dispatched'])
+            self.assertTrue(att['upgrading_agent'])
+            flux_tok = str(att['flux_ticket']['token'])
+
+            # Old agent 2.12.1 heartbeat gets agent_upgrade first while forward_enroll waits for >=2.13.0
+            hb_old = self.agent_post(
+                '/api/agent/heartbeat',
+                {'hostname': 'miaomiao-2', 'os': 'Debian 13', 'agent_version': '2.12.1', 'uptime_seconds': 121},
+                bearer=atok,
+            )
+            self.assertIn('agent_upgrade', hb_old)
+            self.assertNotIn('forward_enroll', hb_old)
+
+            # Upgraded 2.13.0 agent heartbeat immediately receives forward_enroll
+            hb_new = self.agent_post(
+                '/api/agent/heartbeat',
+                {'hostname': 'miaomiao-2', 'os': 'Debian 13', 'agent_version': '2.13.0', 'uptime_seconds': 123},
+                bearer=atok,
+            )
+            self.assertNotIn('agent_upgrade', hb_new)
+            self.assertIn('forward_enroll', hb_new)
+            self.assertEqual(hb_new['forward_enroll']['token'], flux_tok)
+            self.assertEqual(hb_new['forward_enroll']['panel_url'], PUBLIC)
+
+        # Simulate forwarder ticket consumption + agent completion callback -> immediate link!
+        self.mock.add(77, 'MiaoMiao-2', host='198.51.100.77')
+        self.mock.ticket_state = {'used': True, 'node_id': 77, 'expired': False}
+        cb = self.agent_post(
+            '/api/agent/forward-enroll',
+            {'token': flux_tok, 'trigger_at': hb_new['forward_enroll']['trigger_at'], 'ok': True, 'exit_code': 0, 'detail': '✓ 节点注册完成'},
+            bearer=atok,
+        )
+        self.assertTrue(cb['ok'])
+        self.assertTrue(cb['linked'])
+        linked_node = next(n for n in self.request(NODES)['nodes'] if n['id'] == nid)
+        self.assertTrue(linked_node['flux']['linked'])
+        self.assertEqual(linked_node['flux']['flux_node_id'], 77)
+
+        # 3. Verify legacy DB migration populates route_config.node_ids for existing route-enabled nodes
+        with tempfile.TemporaryDirectory() as tmp2:
+            mig_db = Path(tmp2) / 'legacy.db'
+            with server.PulseServer(('127.0.0.1', 0), mig_db, 'pw-123456789012', 'https://pub.example.test', auto_seed_cn=False) as s_old:
+                with s_old.connection() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    c.execute("INSERT INTO nodes(id,name,provider,location,specs,price,sort_order,tests_config_json) VALUES (1,'KeepOn','','','','',1,NULL)")
+                    c.execute("INSERT INTO nodes(id,name,provider,location,specs,price,sort_order,tests_config_json) VALUES (2,'WasOff','','','','',2,'{\"route\":false}')")
+                    c.execute("DELETE FROM app_settings WHERE key IN ('migrated_route_nodes_v1','route_config')")
+            with server.PulseServer(('127.0.0.1', 0), mig_db, 'pw-123456789012', 'https://pub.example.test', auto_seed_cn=False) as s_mig:
+                with s_mig.connection() as c:
+                    rc_after = server.load_route_config(c)
+                    self.assertEqual(rc_after['node_ids'], [1])
+                    self.assertEqual(len(rc_after['targets']), 93)
+
+        # 4. Verify Agent ForwardEnrollRunner validates inputs, fetches script, strips ANSI, and reports back
+        import agent as agent_mod
+        reported: list[tuple[str, dict]] = []
+        fake_resp = io.BytesIO(b'#!/bin/sh\necho "ok"\n')
+        fake_resp.status = 200  # type: ignore[attr-defined]
+        fake_cm = unittest.mock.MagicMock()
+        fake_cm.__enter__.return_value = fake_resp
+        fake_opener = unittest.mock.MagicMock()
+        fake_opener.open.return_value = fake_cm
+        fake_proc = unittest.mock.MagicMock(returncode=0, stdout=b'\x1b[32m\xe2\x9c\x93\x1b[0m enrolled\n', stderr=b'')
+        runner = agent_mod.ForwardEnrollRunner('http://127.0.0.1:9999', allow_loopback=True)
+        self.assertFalse(runner.maybe_run('http://127.0.0.1:9999', 'tok', {'panel_url': 'ftp://bad', 'token': 'abcdefghijklmnop', 'trigger_at': 1}))
+        self.assertFalse(runner.maybe_run('http://127.0.0.1:9999', 'tok', {'panel_url': 'http://127.0.0.1:9999/fl', 'token': 'bad;rm', 'trigger_at': 1}))
+        with (
+            patch('agent.urllib.request.build_opener', return_value=fake_opener),
+            patch('agent.subprocess.run', return_value=fake_proc) as run_mock,
+            patch('agent.post', side_effect=lambda u, p, b, token=None: reported.append((p, b))),
+        ):
+            runner._execute('http://127.0.0.1:9999', 'agent-secret', 'http://127.0.0.1:9999/fl', 'valid_enroll_token_123', 100)
+        self.assertEqual(run_mock.call_count, 1)
+        self.assertEqual(run_mock.call_args.args[0][1:], ['-s', '--', 'http://127.0.0.1:9999/fl', 'valid_enroll_token_123'])
+        self.assertEqual(len(reported), 1)
+        self.assertEqual(reported[0][0], '/api/agent/forward-enroll')
+        self.assertTrue(reported[0][1]['ok'])
+        self.assertIn('enrolled', reported[0][1]['detail'])
+        self.assertNotIn('\x1b', reported[0][1]['detail'])
+
+    def agent_post(self, path: str, body: dict, *, bearer: str = '') -> dict:
+        """Send an unauthenticated or Bearer-authenticated agent JSON POST to self.srv."""
+        hdrs = {'Content-Type': 'application/json'}
+        if bearer:
+            hdrs['Authorization'] = f'Bearer {bearer}'
+        req = urllib.request.Request(
+            f'http://127.0.0.1:{self.srv.server_port}{path}',
+            data=json.dumps(body).encode('utf-8'),
+            headers=hdrs,
+            method='POST',
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return json.loads(resp.read().decode('utf-8'))
 
 
 if __name__ == '__main__':

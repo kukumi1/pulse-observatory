@@ -258,17 +258,23 @@
   align-items: center;
   gap: 8px;
   margin-left: auto;
-  margin-right: 6px;
+  margin-right: 0;
 }
 
 .singbox-management .sb-section-head > h2 {
   margin-right: 0;
 }
 
+.singbox-management .pulse-sb-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .singbox-management .pulse-sb-mode-toggle.active {
-  background: color-mix(in srgb, var(--signal, #10b981) 14%, var(--card, #ffffff));
-  border-color: color-mix(in srgb, var(--signal, #10b981) 45%, var(--border, #d4dfda));
-  color: var(--signal-ink, var(--ok, #0f7a5a));
+  background: var(--signal, #10b981);
+  border-color: var(--signal, #10b981);
+  color: #ffffff;
   font-weight: 600;
 }
 

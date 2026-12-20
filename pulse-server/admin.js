@@ -836,7 +836,7 @@ document.querySelectorAll('[data-expiry-bump]').forEach(btn => btn.addEventListe
   if (pfx && Number(m) > 0) bumpExpiryDate(pfx, Number(m));
 }));
 
-const ALL_TEST_KEYS = ['route', 'ipquality', 'bgp', 'block', 'benchmark'];
+const ALL_TEST_KEYS = ['ipquality', 'bgp', 'block', 'benchmark'];
 const TRAFFIC_MODE_SHORT = { sum: '总和', max: '双向', out: '单向出站' };
 const MB_BYTES = 1024 ** 2;
 const GB_BYTES = 1024 ** 3;
@@ -1127,8 +1127,11 @@ function showLogin(message = '') {
   NodeActionMenu.close(false);
   updateSidebarStats();
   updateAccountSidebar();
+  routeCfgState.selectedTargets = new Set(allRouteTargetKeys());
+  routeCfgState.selectedNodes = new Set();
+  routeCfgState.loaded = false;
   for (const id of ['node-dialog','confirm-dialog','enroll-dialog','history-dialog','traffic-ledger-dialog','uninstall-dialog','report-dialog','target-dialog','task-run-dialog','custom-task-dialog','block-detail-dialog','block-targets-dialog','forgot-dialog','batch-group-dialog','agent-upgrade-dialog']) close(id);
-  for (const id of ['node-rows','cn-display-grid','cn-display-node-chips','block-rows','audit-rows','history-body','ledger-summary-strip','ledger-nodes-list','ledger-daily-rows','enroll-node-select','group-options','sched-queue-list','task-dialog-queue','task-node-grid','ov-group-bar','ov-kpi-grid','ov-load-chart','ov-bw-chart','ov-traffic-list','ov-region-box','acc-sessions-list','acc-mcp-tokens-list','alert-logs-rows','backup-list-rows']) $(id)?.replaceChildren();
+  for (const id of ['node-rows','cn-display-grid','cn-display-node-chips','route-cfg-grid','route-cfg-node-chips','block-rows','audit-rows','history-body','ledger-summary-strip','ledger-nodes-list','ledger-daily-rows','enroll-node-select','group-options','sched-queue-list','task-dialog-queue','task-node-grid','ov-group-bar','ov-kpi-grid','ov-load-chart','ov-bw-chart','ov-traffic-list','ov-region-box','acc-sessions-list','acc-mcp-tokens-list','alert-logs-rows','backup-list-rows']) $(id)?.replaceChildren();
   if ($('sched-queue-panel')) $('sched-queue-panel').hidden = true;
   if ($('acc-reset-result')) $('acc-reset-result').hidden = true;
   if ($('acc-reset-output')) $('acc-reset-output').textContent = '';
@@ -2221,7 +2224,7 @@ function scheduleAdminRefresh(load, delay, view) {
   }, delay));
 }
 function handleAdminEvent({ kind }) {
-  if (['agent_enrolled', 'node_changed', 'ota_updated'].includes(kind)) scheduleAdminRefresh(loadNodes, 300);
+  if (['agent_enrolled', 'node_changed', 'ota_updated', 'flux_attach_failed'].includes(kind)) scheduleAdminRefresh(loadNodes, 250);
   else if (kind === 'block_done') scheduleAdminRefresh(loadBlockOverview, 300, 'block');
   else if (kind === 'targets_changed' || kind === 'observations_done') scheduleAdminRefresh(loadLatencyTargets, 2000, 'latency');
   else if (['speedtest_done', 'ipquality_done', 'route_done'].includes(kind)) scheduleAdminRefresh(loadTargets, 1000, 'targets');
@@ -2810,6 +2813,8 @@ async function loadNodes() {
   ui.loaded = true;
   renderFilters(); overview(); renderNodes();
   if (ui.view === 'latency') renderCnDisplayGrid();
+  if (ui.view === 'targets') renderRouteCfgPanel();
+  syncOpenFluxAttachDialog();
   if ($('agent-upgrade-dialog')?.open && ui.upgradeNodeIds.length) renderUpgradeDialog();
   if (ui.view === 'block') renderBlockPage();
   schedulePendingRefresh();
@@ -3439,9 +3444,44 @@ function setAttachTab(mode) {
 for (const tab of document.querySelectorAll('[data-attach-tab]')) {
   tab.addEventListener('click', () => setAttachTab(tab.dataset.attachTab));
 }
+function updateFluxAttachAutoBanner(state, titleTxt = '', descTxt = '') {
+  const box = $('flux-attach-auto-box');
+  if (!box) return;
+  if (!state) {
+    box.hidden = true;
+    box.classList.remove('is-running', 'is-failed');
+    return;
+  }
+  box.hidden = false;
+  box.classList.toggle('is-running', state === 'running');
+  box.classList.toggle('is-failed', state === 'failed');
+  if ($('flux-attach-auto-title')) $('flux-attach-auto-title').textContent = titleTxt;
+  if ($('flux-attach-auto-desc')) $('flux-attach-auto-desc').textContent = descTxt;
+}
+function syncOpenFluxAttachDialog() {
+  if (!$('flux-attach-dialog')?.open) return;
+  const id = Number(fluxAttachForm?.dataset.nodeId);
+  if (!id) return;
+  const node = nodeById(id);
+  if (!node) return;
+  if (node.flux?.linked) {
+    close('flux-attach-dialog');
+    tell(`机器「${node.name}」已开启转发，现可直接使用转发链路、代理节点与 SSH 终端。`);
+    return;
+  }
+  const aa = node.flux?.auto_attach;
+  if (aa && aa.status === 'failed') {
+    updateFluxAttachAutoBanner(
+      'failed',
+      '自动开启转发未能完成，请使用下方单行命令或 SSH 免登激活',
+      aa.detail ? `探针回报：${aa.detail}` : '目标机器环境未能自动完成转发安装，可直接复制下方命令到机器执行或切换至「SSH 免登一键激活」。'
+    );
+  }
+}
 function openFluxAttach(n) {
   $('flux-attach-title').textContent = '开启转发 · ' + n.name;
   $('flux-attach-options').open = false;
+  updateFluxAttachAutoBanner('');
   fillFluxFields(fluxAttachForm);
   fillFluxFields(attachSSHForm, { host: n.public_ipv4 || n.public_ipv6 || '' });
   fluxAttachForm.dataset.nodeId = String(n.id);
@@ -3456,21 +3496,36 @@ async function requestAttachCommand() {
   const active = () => revision === attachRevision && $('flux-attach-dialog').open;
   const button = fluxAttachForm.querySelector('button[type="submit"]');
   const status = $('flux-attach-status');
+  const curNode = nodeById(id);
   button.disabled = $('flux-attach-copy').disabled = true;
   $('flux-attach-command').textContent = '';
-  status.textContent = '正在生成单行命令…';
+  status.textContent = curNode?.status === 'online' ? '正在向在线探针自动下发转发激活任务…' : '正在生成单行命令…';
   try {
     const flux_config = readFluxFields(fluxAttachForm);
-    const data = await api(`/api/admin/nodes/${id}/flux-enroll`, { body: { flux_config } });
+    const data = await api(`/api/admin/nodes/${id}/flux-enroll`, { body: { flux_config, auto_agent: true } });
     if (!active()) return;
     if (!text(data.command)) throw new ApiError('转发引擎未返回补装命令。');
     $('flux-attach-command').textContent = data.command;
     $('flux-attach-copy').disabled = false;
-    status.textContent = '等待执行命令。开启转发后将自动关闭此窗口。';
+    if (data.auto_dispatched) {
+      updateFluxAttachAutoBanner(
+        'running',
+        data.upgrading_agent ? '⚡ 正在自动升级探针并开启转发…' : '⚡ 正在通过在线探针自动开启转发…',
+        data.upgrading_agent
+          ? '检测到该机器探针在线，正在自动热升级探针并安装免密 SSH 公钥与 Realm 转发内核（无需手动复制下方命令），完成后将自动接入 SSH 终端并关闭此窗口。'
+          : '检测到该机器探针在线，已在后台自动安装免密 SSH 公钥与 Realm 转发内核（无需手动复制下方命令），完成后将自动接入 SSH 终端并关闭此窗口。'
+      );
+      status.textContent = '在线探针正在自动执行激活；如需手动执行也可复制上方备用命令。';
+    } else {
+      updateFluxAttachAutoBanner('');
+      status.textContent = '等待执行命令。开启转发后将自动关闭此窗口。';
+    }
+    const pollStep = data.auto_dispatched ? 1500 : 3000;
     const deadline = (timestamp(data.flux_ticket?.expires_at) || Date.now() / 1000 + 900) * 1000;
     const poll = async () => {
       if (!active()) return;
       if (Date.now() >= deadline) {
+        updateFluxAttachAutoBanner('');
         status.textContent = '命令已过期，请展开下方配置刷新命令。';
         $('flux-attach-copy').disabled = true;
         return;
@@ -3481,17 +3536,18 @@ async function requestAttachCommand() {
         const node = nodeById(id);
         if (node?.flux?.linked) {
           close('flux-attach-dialog');
-          tell(`机器「${node.name}」已开启转发。`);
+          tell(`机器「${node.name}」已开启转发，现可直接使用转发链路、代理节点与 SSH 终端。`);
           return;
         }
       } catch (err) {
         if (active() && !err.silent) status.textContent = '暂时无法确认转发状态，正在重试…';
       }
-      if (active()) attachWatch = setTimeout(poll, 3000);
+      if (active()) attachWatch = setTimeout(poll, pollStep);
     };
-    attachWatch = setTimeout(poll, 3000);
+    attachWatch = setTimeout(poll, pollStep);
   } catch (err) {
     if (active() && !err.silent) {
+      updateFluxAttachAutoBanner('');
       status.textContent = err.message;
       $('flux-attach-options').open = true;
     }
@@ -3507,6 +3563,7 @@ $('flux-attach-dialog').addEventListener('close', () => {
   if ($('flux-attach-dialog').open) return;
   clearTimeout(attachWatch);
   attachRevision++;
+  updateFluxAttachAutoBanner('');
   $('flux-attach-command').textContent = '';
   delete fluxAttachForm.dataset.nodeId;
   syncFluxAuth(attachSSHForm);
@@ -5103,9 +5160,10 @@ async function loadTargets(){
   const jobs=[
     api('/api/admin/speed/config').then(r=>{if(r&&r.config)applySpeedConfigData(r);}),
     api('/api/admin/ipquality/config').then(r=>{if(r&&r.config)applyIpqConfigData(r.config);}),
-    api('/api/admin/route/config').then(r=>{if(r&&r.config)applyRouteConfigData(r.config);}),
+    api('/api/admin/route/config').then(r=>{if(r&&r.config)applyRouteConfigData(r);}),
     api('/api/admin/scheduled-tasks').then(r=>{if(r&&Array.isArray(r.tasks))applyScheduledTasksData(r);}),
   ];
+  if(!ui.loaded)jobs.push(loadNodes());
   const results=await Promise.allSettled(jobs);
   const failed=results.find(r=>r.status==='rejected'&&!r.reason?.silent);
   if(failed)throw failed.reason;
@@ -5532,39 +5590,217 @@ async function saveSpeedConfig(triggerAll, btn){
 $('speed-cfg-save')?.addEventListener('click',()=>saveSpeedConfig(false,$('speed-cfg-save')));
 $('speed-cfg-save-run')?.addEventListener('click',()=>saveSpeedConfig(true,$('speed-cfg-save-run')));
 
-function applyRouteConfigData(cfg){
-  const iv=$('route-cfg-interval'), dl=$('route-cfg-delay'), pr=$('route-cfg-proto'), sc=$('route-cfg-scope');
-  const en=$('route-cfg-enabled'), ob=$('route-cfg-outbound'), sum=$('route-cfg-summary');
+const CN_PROVINCE_ORDER = ['北京','天津','河北','山西','内蒙古','辽宁','吉林','黑龙江','上海','江苏','浙江','安徽','福建','江西','山东','河南','湖北','湖南','广东','广西','海南','重庆','四川','贵州','云南','西藏','陕西','甘肃','青海','宁夏','新疆'];
+const ROUTE_CARRIER_ORDER = ['电信','联通','移动'];
+function allRouteTargetKeys(provs = CN_PROVINCE_ORDER, cars = ROUTE_CARRIER_ORDER) {
+  const out = [];
+  for (const p of provs) for (const c of cars) out.push(`${p}:${c}`);
+  return out;
+}
+const routeCfgState = {
+  provinces: CN_PROVINCE_ORDER,
+  carriers: ROUTE_CARRIER_ORDER,
+  selectedTargets: new Set(allRouteTargetKeys()),
+  selectedNodes: new Set(),
+  loaded: false
+};
+function updateRouteSummaryText() {
+  const sum = $('route-cfg-summary');
+  if (!sum) return;
+  const en = $('route-cfg-enabled') ? !!$('route-cfg-enabled').checked : true;
+  const ob = $('route-cfg-outbound') ? !!$('route-cfg-outbound').checked : true;
+  const delayVal = Number($('route-cfg-delay')?.value ?? 600);
+  const ivVal = Number($('route-cfg-interval')?.value ?? 86400);
+  const pVal = $('route-cfg-proto')?.value || 'both';
+  const dTxt = delayVal === 0 ? '上线立即首跑' : `上线 ${Math.round(delayVal / 60)} 分钟首跑`;
+  const iTxt = ivVal === 0 ? '仅手动周期' : `每 ${Math.round(ivVal / 3600)} 小时更新`;
+  const pTxt = pVal === 'both' ? 'TCP+ICMP' : pVal.toUpperCase();
+  const totalSlots = routeCfgState.provinces.length * routeCfgState.carriers.length;
+  const tCnt = routeCfgState.selectedTargets.size;
+  const provSet = new Set([...routeCfgState.selectedTargets].map(k => k.split(':')[0]).filter(Boolean));
+  const sTxt = tCnt >= totalSlots ? '全国 31 省三网' : (tCnt === 0 ? '未勾选省份' : `已选 ${provSet.size} 省（${tCnt} 项）`);
+  const nCnt = routeCfgState.selectedNodes.size;
+  if (!en) {
+    sum.textContent = '自动路由追踪已停用（仍支持点击右侧「选机 / 定时」或「保存并立即追踪」手动触发）。';
+  } else if (nCnt === 0 || tCnt === 0) {
+    sum.textContent = `当前未启用自动追踪（已选 ${nCnt} 台机器 · ${sTxt}）· 勾选机器与追踪省份并保存后按周期自动更新。`;
+  } else {
+    sum.textContent = `已选 ${nCnt} 台机器 · ${sTxt} · ${dTxt} · ${iTxt} · ${pTxt}${ob ? ' + 去程' : ''}（依赖节点安装 mtr，新版脚本已自动安装）。`;
+  }
+}
+function renderRouteCfgPanel() {
+  const nodePool = $('route-cfg-node-chips');
+  const nodeCntEl = $('route-nodes-count');
+  const grid = $('route-cfg-grid');
+  const tgtCntEl = $('route-targets-count');
+  const nodes = ui.nodes.filter(n => integer(n.id));
+  if (nodes.length) {
+    const validIds = new Set(nodes.map(n => n.id));
+    for (const nid of [...routeCfgState.selectedNodes]) {
+      if (!validIds.has(nid)) routeCfgState.selectedNodes.delete(nid);
+    }
+  }
+  const pickedNodeCnt = routeCfgState.selectedNodes.size;
+  if (nodeCntEl) {
+    nodeCntEl.textContent = `（已选 ${pickedNodeCnt} / ${nodes.length} 台 · 新接入机器默认不勾选）`;
+  }
+  if (nodePool) {
+    nodePool.replaceChildren();
+    if (!nodes.length) {
+      nodePool.append(make('span', !ui.loaded ? '正在读取机器列表…' : '暂无已接入机器，请先前往「机器」页面添加机器。', 'muted tiny'));
+    } else {
+      const nFrag = document.createDocumentFragment();
+      for (const n of nodes) {
+        const on = routeCfgState.selectedNodes.has(n.id);
+        const btn = make('button', undefined, 'ct-chip' + (on ? ' on' : ''));
+        btn.type = 'button';
+        btn.dataset.routeNodeId = String(n.id);
+        btn.setAttribute('aria-pressed', String(on));
+        const dot = make('i', undefined, 'ct-dot' + (n.status === 'online' ? ' is-online' : ''));
+        dot.setAttribute('aria-hidden', 'true');
+        btn.append(dot, make('span', n.name || `#${n.id}`));
+        btn.addEventListener('click', () => {
+          if (routeCfgState.selectedNodes.has(n.id)) routeCfgState.selectedNodes.delete(n.id);
+          else routeCfgState.selectedNodes.add(n.id);
+          renderRouteCfgPanel();
+        });
+        nFrag.append(btn);
+      }
+      nodePool.append(nFrag);
+    }
+  }
+  document.querySelectorAll('[data-route-node-pick]').forEach(btn => {
+    const mode = btn.dataset.routeNodePick;
+    if (mode === 'none') btn.disabled = pickedNodeCnt === 0;
+    else if (mode === 'all') btn.disabled = nodes.length === 0 || pickedNodeCnt >= nodes.length;
+    else if (mode === 'online') btn.disabled = nodes.filter(n => n.status === 'online').length === 0;
+  });
+  const provs = routeCfgState.provinces;
+  const cars = routeCfgState.carriers;
+  const totalSlots = provs.length * cars.length;
+  const selCnt = routeCfgState.selectedTargets.size;
+  if (tgtCntEl) {
+    tgtCntEl.textContent = selCnt >= totalSlots
+      ? `（已全选全国 31 省三网 ${selCnt} / ${totalSlots} 个端点 · 点击省名可整省切换）`
+      : selCnt === 0
+        ? `（当前未勾选追踪省份 0 / ${totalSlots} · 请点选省份或点击右侧「全选全国三网」）`
+        : `（已选 ${selCnt} / ${totalSlots} 个端点 · 点击省名可整省切换）`;
+  }
+  document.querySelectorAll('[data-route-preset]').forEach(btn => {
+    const p = btn.dataset.routePreset;
+    if (p === 'all') btn.disabled = selCnt >= totalSlots;
+    else if (p === 'clear') btn.disabled = selCnt === 0;
+  });
+  if (grid) {
+    grid.replaceChildren();
+    const frag = document.createDocumentFragment();
+    for (const prov of provs) {
+      const box = make('div', undefined, 'speed-prov-box');
+      const allProvOn = cars.every(c => routeCfgState.selectedTargets.has(`${prov}:${c}`));
+      const name = make('strong', prov, 'route-prov-toggle' + (allProvOn ? ' is-all' : ''));
+      name.tabIndex = 0;
+      name.role = 'button';
+      name.title = allProvOn ? `点击取消${prov}三网` : `点击全选${prov}三网`;
+      const toggleProv = () => {
+        const curAll = cars.every(c => routeCfgState.selectedTargets.has(`${prov}:${c}`));
+        for (const c of cars) {
+          const k = `${prov}:${c}`;
+          if (curAll) routeCfgState.selectedTargets.delete(k);
+          else routeCfgState.selectedTargets.add(k);
+        }
+        renderRouteCfgPanel();
+      };
+      name.addEventListener('click', toggleProv);
+      name.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleProv(); }
+      });
+      const btns = make('div', undefined, 'speed-prov-btns');
+      for (const car of cars) {
+        const key = `${prov}:${car}`, on = routeCfgState.selectedTargets.has(key);
+        const b = make('button', car, 'speed-chip' + (on ? ' on' : ''));
+        b.type = 'button';
+        b.dataset.routeTarget = key;
+        b.setAttribute('aria-pressed', String(on));
+        b.addEventListener('click', () => {
+          if (routeCfgState.selectedTargets.has(key)) routeCfgState.selectedTargets.delete(key);
+          else routeCfgState.selectedTargets.add(key);
+          renderRouteCfgPanel();
+        });
+        btns.append(b);
+      }
+      box.append(name, btns);
+      frag.append(box);
+    }
+    grid.append(frag);
+  }
+  updateRouteSummaryText();
+}
+document.querySelectorAll('[data-route-node-pick]').forEach(btn => btn.addEventListener('click', () => {
+  const mode = btn.dataset.routeNodePick;
+  if (mode === 'none') routeCfgState.selectedNodes.clear();
+  else if (mode === 'all') routeCfgState.selectedNodes = new Set(ui.nodes.filter(n => integer(n.id)).map(n => n.id));
+  else if (mode === 'online') routeCfgState.selectedNodes = new Set(ui.nodes.filter(n => integer(n.id) && n.status === 'online').map(n => n.id));
+  renderRouteCfgPanel();
+}));
+document.querySelectorAll('[data-route-preset]').forEach(btn => btn.addEventListener('click', () => {
+  const mode = btn.dataset.routePreset;
+  if (mode === 'clear') routeCfgState.selectedTargets.clear();
+  else routeCfgState.selectedTargets = new Set(allRouteTargetKeys(routeCfgState.provinces, routeCfgState.carriers));
+  renderRouteCfgPanel();
+}));
+for (const id of ['route-cfg-interval', 'route-cfg-delay', 'route-cfg-proto', 'route-cfg-enabled', 'route-cfg-outbound']) {
+  $(id)?.addEventListener('change', updateRouteSummaryText);
+}
+function applyRouteConfigData(raw){
+  const cfg = (raw && raw.config && typeof raw.config === 'object') ? raw.config : (raw || {});
+  if (Array.isArray(raw?.provinces) && raw.provinces.length) routeCfgState.provinces = raw.provinces;
+  if (Array.isArray(raw?.carriers) && raw.carriers.length) routeCfgState.carriers = raw.carriers;
+  const iv=$('route-cfg-interval'), dl=$('route-cfg-delay'), pr=$('route-cfg-proto');
+  const en=$('route-cfg-enabled'), ob=$('route-cfg-outbound');
   if(iv&&typeof cfg.interval==='number')iv.value=String(cfg.interval);
   if(dl&&typeof cfg.initial_delay==='number')dl.value=String(cfg.initial_delay);
   const protos=Array.isArray(cfg.protocols)?cfg.protocols:['tcp','icmp'];
   const pVal=(protos.includes('tcp')&&protos.includes('icmp'))?'both':(protos[0]||'tcp');
   if(pr)pr.value=pVal;
-  if(sc&&cfg.scope)sc.value=cfg.scope;
   if(en)en.checked=cfg.enabled!==false;
   if(ob)ob.checked=cfg.include_outbound!==false;
-  if(sum){
-    const dTxt=cfg.initial_delay===0?'上线立即首跑':`上线 ${Math.round((cfg.initial_delay??600)/60)} 分钟首跑`;
-    const iTxt=cfg.interval===0?'仅手动周期':`每 ${Math.round((cfg.interval??86400)/3600)} 小时更新`;
-    const sTxt=cfg.scope==='priority'?'重点 5 省':'全国 31 省';
-    const pTxt=pVal==='both'?'TCP+ICMP':pVal.toUpperCase();
-    sum.textContent=cfg.enabled===false
-      ?'自动路由追踪已停用（仍支持点击右侧「立即追踪」或单机手动触发）。'
-      :`${dTxt} · ${iTxt} · ${sTxt} · ${pTxt}${cfg.include_outbound!==false?' + 去程':''}（依赖节点安装 mtr，新版脚本已自动安装）。`;
+  if (Array.isArray(cfg.targets)) {
+    routeCfgState.selectedTargets = new Set(cfg.targets);
+  } else {
+    routeCfgState.selectedTargets = new Set(allRouteTargetKeys(routeCfgState.provinces, routeCfgState.carriers));
   }
+  if (Array.isArray(cfg.node_ids)) {
+    routeCfgState.selectedNodes = new Set(cfg.node_ids.filter(integer));
+  }
+  routeCfgState.loaded = true;
+  window.PulseSelect?.refresh();
+  renderRouteCfgPanel();
 }
 async function saveRouteConfig(triggerAll, btn){
+  if (triggerAll && !routeCfgState.selectedNodes.size) {
+    tell('请先勾选至少 1 台要执行路由追踪的检测机器。', true);
+    return;
+  }
+  if (triggerAll && !routeCfgState.selectedTargets.size) {
+    tell('请先勾选至少 1 个要追踪的省份运营商。', true);
+    return;
+  }
   await busy(btn,async()=>{
     const interval=Number($('route-cfg-interval')?.value??86400);
     const initial_delay=Number($('route-cfg-delay')?.value??600);
     const pVal=$('route-cfg-proto')?.value||'both';
     const protocols=pVal==='both'?['tcp','icmp']:[pVal];
-    const scope=$('route-cfg-scope')?.value||'all';
     const enabled=$('route-cfg-enabled')?!!$('route-cfg-enabled').checked:true;
     const include_outbound=$('route-cfg-outbound')?!!$('route-cfg-outbound').checked:true;
-    const res=await api('/api/admin/route/config',{body:{enabled,interval,initial_delay,protocols,scope,include_outbound,trigger_all:triggerAll}});
-    if(res.config)applyRouteConfigData(res.config);
-    tell(triggerAll?`路由配置已保存，并向 ${res.triggered||0} 台节点下发立即路由追踪。`:'回程与去程路由追踪配置已保存。');
+    const targets=[...routeCfgState.selectedTargets];
+    const node_ids=[...routeCfgState.selectedNodes];
+    const res=await api('/api/admin/route/config',{body:{enabled,interval,initial_delay,protocols,include_outbound,targets,node_ids,trigger_all:triggerAll}});
+    if(res.config)applyRouteConfigData(res);
+    if (!targets.length || !node_ids.length) {
+      tell('路由追踪配置已保存（当前未同时勾选机器与省份，暂不自动执行定时追踪）。');
+    } else {
+      tell(triggerAll?`路由配置已保存，并向 ${res.triggered||0} 台已选机器下发立即路由追踪。`:`回程与去程路由追踪配置已保存（${node_ids.length} 台机器 · ${targets.length} 个端点）。`);
+    }
   });
 }
 $('route-cfg-save')?.addEventListener('click',()=>saveRouteConfig(false,$('route-cfg-save')));
@@ -5585,7 +5821,7 @@ const TASK_KIND_META = {
   route: {
     label: '路由追踪',
     short: '路由追踪',
-    subtitle: '针对所选机器立即执行国内三网回程与去程路由追踪，或预约在指定时间点自动追踪。'
+    subtitle: '针对所选机器按当前已保存的追踪省份与协议立即执行回程与去程路由追踪，或预约在指定时间点自动追踪。'
   },
   block: {
     label: 'IP 封锁检测',
@@ -5593,68 +5829,15 @@ const TASK_KIND_META = {
     subtitle: '针对所选机器立即对国内测试点执行双栈 ICMP + TCP 封锁探测，或预约在指定时间点自动检测。'
   }
 };
-const taskDialogState = { kind: 'speedtest', mode: 'now', selected: new Set(), search: '', regions: new Set(), carriers: new Set(), proto: 'both' };
-const CN_PROVINCE_ORDER = ['北京','天津','河北','山西','内蒙古','辽宁','吉林','黑龙江','上海','江苏','浙江','安徽','福建','江西','山东','河南','湖北','湖南','广东','广西','海南','重庆','四川','贵州','云南','西藏','陕西','甘肃','青海','宁夏','新疆'];
-const SCOPE_PRESETS = { all: [], sc: ['四川'], cy: ['四川','重庆'], bsg: ['北京','上海','广东'], jzh: ['江苏','浙江','上海'] };
-function traceRegions() {
-  const set = new Set(ui.targets.filter(t => t.category === 'cn' && t.trace_enabled && t.enabled).map(t => t.region).filter(Boolean));
-  return set;
-}
-function routeScopeOptions() {
-  const opts = {};
-  if (taskDialogState.regions.size) opts.regions = [...taskDialogState.regions];
-  if (taskDialogState.carriers.size && taskDialogState.carriers.size < 3) opts.carriers = [...taskDialogState.carriers];
-  if (taskDialogState.proto !== 'both') opts.protocols = [taskDialogState.proto];
-  return opts;
-}
+const taskDialogState = { kind: 'speedtest', mode: 'now', selected: new Set(), search: '' };
 function scopeSummary(opts) {
   const o = opts || {};
-  const regions = Array.isArray(o.regions) && o.regions.length ? (o.regions.length > 4 ? `${o.regions.slice(0, 4).join('·')} 等 ${o.regions.length} 省` : o.regions.join('·')) : '全国';
+  const regions = Array.isArray(o.regions) && o.regions.length ? (o.regions.length > 4 ? `${o.regions.slice(0, 4).join('·')} 等 ${o.regions.length} 省` : o.regions.join('·')) : '已保存范围';
   const carriers = Array.isArray(o.carriers) && o.carriers.length ? o.carriers.join('/') : '三网';
   const proto = Array.isArray(o.protocols) && o.protocols.length === 1 ? ` · 仅 ${o.protocols[0].toUpperCase()}` : '';
-  return `${regions} · ${carriers}${proto}`;
-}
-function renderTaskScope() {
-  const sec = $('task-route-scope');
-  if (!sec) return;
-  const isRoute = taskDialogState.kind === 'route';
-  sec.hidden = !isRoute;
-  if ($('task-timing-title')) $('task-timing-title').textContent = isRoute ? '3. 选择执行时机' : '2. 选择执行时机';
-  if (!isRoute) return;
-  const avail = traceRegions();
-  const grid = $('task-scope-provinces');
-  const ordered = [...CN_PROVINCE_ORDER, ...[...avail].filter(p => !CN_PROVINCE_ORDER.includes(p))];
-  grid.replaceChildren();
-  const frag = document.createDocumentFragment();
-  for (const p of ordered) {
-    const has = !avail.size || avail.has(p);
-    const on = taskDialogState.regions.has(p);
-    const b = make('button', p, 'scope-prov');
-    b.type = 'button';
-    b.dataset.scopeProv = p;
-    b.setAttribute('aria-pressed', String(on));
-    b.disabled = !has;
-    if (!has) b.title = '该省暂无启用回程追踪的观测端点';
-    b.addEventListener('click', () => {
-      if (taskDialogState.regions.has(p)) taskDialogState.regions.delete(p);
-      else taskDialogState.regions.add(p);
-      renderTaskScope();
-      updateTaskSchedulePreview();
-    });
-    frag.append(b);
-  }
-  grid.append(frag);
-  document.querySelectorAll('[data-scope-carrier]').forEach(b => b.setAttribute('aria-pressed', String(taskDialogState.carriers.has(b.dataset.scopeCarrier))));
-  document.querySelectorAll('[data-scope-proto]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.scopeProto === taskDialogState.proto)));
-  if ($('task-scope-count')) $('task-scope-count').textContent = scopeSummary(routeScopeOptions());
-  const regionCount = taskDialogState.regions.size;
-  const carrierCount = taskDialogState.carriers.size && taskDialogState.carriers.size < 3 ? taskDialogState.carriers.size : 3;
-  const protoCount = taskDialogState.proto === 'both' ? 2 : 1;
-  if ($('task-scope-hint')) {
-    $('task-scope-hint').textContent = regionCount
-      ? `将只追踪 ${regionCount} 省 × ${carrierCount} 网 × ${protoCount} 种协议（含去程），通常 20～90 秒即可在前台详情「路由」查看。`
-      : '不选省份 = 全国 31 省（耗时较长，约 5～15 分钟）；不选运营商 = 三网全部。想快速测试请点选具体省份。';
-  }
+  return (Array.isArray(o.regions) && o.regions.length) || (Array.isArray(o.carriers) && o.carriers.length) || proto
+    ? `${regions} · ${carriers}${proto}`
+    : '当前面板配置';
 }
 
 function pad2(n) { return String(n).padStart(2, '0'); }
@@ -5840,7 +6023,7 @@ function updateTaskSchedulePreview() {
     const who = selCount === 1
       ? `「${nodeById([...taskDialogState.selected][0])?.name || '已选机器'}」`
       : (selCount > 1 ? `已选 ${selCount} 台机器` : '所选机器');
-    preview.textContent = `将于 ${time(ep)}（${rel}）自动向 ${who} 下发${meta.label}${taskDialogState.kind === 'route' ? '（' + scopeSummary(routeScopeOptions()) + '）' : ''}。若届时节点短暂离线，30 分钟内上线仍会自动补跑。`;
+    preview.textContent = `将于 ${time(ep)}（${rel}）自动向 ${who} 下发${meta.label}。若届时节点短暂离线，30 分钟内上线仍会自动补跑。`;
   }
   if (submit) {
     submit.textContent = selCount ? `创建预约（${selCount} 台）` : '创建定时预约';
@@ -5915,7 +6098,6 @@ function applyTaskDialogView() {
     btn.setAttribute('aria-checked', String(on));
   });
   if ($('task-schedule-box')) $('task-schedule-box').hidden = taskDialogState.mode !== 'schedule';
-  renderTaskScope();
   renderTaskDialogQueue();
   updateTaskSchedulePreview();
 }
@@ -5924,11 +6106,11 @@ async function openTaskRunDialog(kind = 'speedtest', opts = {}) {
   if (!ui.loaded) {
     try { await loadNodes(); } catch (err) { report(err); return; }
   }
-  if (kind === 'route' && !ui.targets.length) {
+  if (kind === 'route' && !routeCfgState.loaded) {
     try {
-      const td = await api('/api/admin/targets');
-      if (Array.isArray(td.targets)) ui.targets = td.targets;
-    } catch { /* 省份全部可选 */ }
+      const rc = await api('/api/admin/route/config');
+      if (rc && rc.config) applyRouteConfigData(rc);
+    } catch { /* fallback defaults */ }
   }
   taskDialogState.kind = TASK_KIND_META[kind] ? kind : 'speedtest';
   taskDialogState.mode = mode === 'schedule' ? 'schedule' : 'now';
@@ -5951,23 +6133,6 @@ async function openTaskRunDialog(kind = 'speedtest', opts = {}) {
   loadScheduledTasks().catch(() => {});
 }
 
-document.querySelectorAll('[data-scope-preset]').forEach(btn => btn.addEventListener('click', () => {
-  const list = SCOPE_PRESETS[btn.dataset.scopePreset] || [];
-  const avail = traceRegions();
-  taskDialogState.regions = new Set(list.filter(p => !avail.size || avail.has(p)));
-  renderTaskScope();
-  updateTaskSchedulePreview();
-}));
-document.querySelectorAll('[data-scope-carrier]').forEach(btn => btn.addEventListener('click', () => {
-  const c = btn.dataset.scopeCarrier;
-  if (taskDialogState.carriers.has(c)) taskDialogState.carriers.delete(c);
-  else taskDialogState.carriers.add(c);
-  renderTaskScope();
-}));
-document.querySelectorAll('[data-scope-proto]').forEach(btn => btn.addEventListener('click', () => {
-  taskDialogState.proto = ['tcp', 'icmp'].includes(btn.dataset.scopeProto) ? btn.dataset.scopeProto : 'both';
-  renderTaskScope();
-}));
 document.querySelectorAll('[data-open-task-run]').forEach(btn => btn.addEventListener('click', () => {
   openTaskRunDialog(btn.dataset.openTaskRun || 'speedtest', { mode: 'now' });
 }));
@@ -5982,8 +6147,8 @@ document.querySelectorAll('[data-task-kind]').forEach(btn => btn.addEventListene
   taskDialogState.kind = k;
   empty($('task-run-error'), '');
   applyTaskDialogView();
-  if (k === 'route' && !ui.targets.length) {
-    api('/api/admin/targets').then(td => { if (Array.isArray(td.targets)) { ui.targets = td.targets; renderTaskScope(); } }).catch(() => {});
+  if (k === 'route' && !routeCfgState.loaded) {
+    api('/api/admin/route/config').then(rc => { if (rc && rc.config) applyRouteConfigData(rc); }).catch(() => {});
   }
 }));
 document.querySelectorAll('[data-task-mode]').forEach(btn => btn.addEventListener('click', () => {
@@ -6039,17 +6204,19 @@ $('task-run-submit')?.addEventListener('click', e => {
       return;
     }
     const kind = taskDialogState.kind;
+    if (kind === 'route' && routeCfgState.loaded && routeCfgState.selectedTargets.size === 0) {
+      empty($('task-run-error'), '当前未勾选任何追踪省份运营商，请先在「回程与去程路由追踪配置」中勾选并保存。');
+      return;
+    }
     const meta = TASK_KIND_META[kind] || TASK_KIND_META.speedtest;
     try {
       if (taskDialogState.mode === 'now') {
         const reqBody = { kind, node_ids: nodeIds };
-        if (kind === 'route') reqBody.options = routeScopeOptions();
         const res = await api('/api/admin/tasks/run', { body: reqBody });
         close('task-run-dialog');
         const names = nodeIds.map(id => nodeById(id)?.name || `#${id}`);
         const who = names.length <= 2 ? `「${names.join('、')}」` : `${res.triggered || nodeIds.length} 台机器`;
-        const scopeTxt = kind === 'route' ? `（${scopeSummary(reqBody.options)}）` : '';
-        tell(`已向 ${who} 下发立即${meta.label}${scopeTxt}指令，Agent 将在 5 秒内开始执行。`);
+        tell(`已向 ${who} 下发立即${meta.label}指令，Agent 将在 5 秒内开始执行。`);
         if (kind === 'block') scheduleBlockPostPoll();
       } else {
         const runAt = parseScheduledEpoch();
@@ -6058,7 +6225,6 @@ $('task-run-submit')?.addEventListener('click', e => {
           return;
         }
         const reqBody = { kind, node_ids: nodeIds, run_at: runAt };
-        if (kind === 'route') reqBody.options = routeScopeOptions();
         const res = await api('/api/admin/scheduled-tasks', { body: reqBody });
         await loadScheduledTasks();
         const names = nodeIds.map(id => nodeById(id)?.name || `#${id}`);
