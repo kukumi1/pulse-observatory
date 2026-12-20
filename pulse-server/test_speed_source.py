@@ -189,26 +189,42 @@ class SpeedtestApiTests(unittest.TestCase):
         # Heartbeat exposes speed_config (default Sichuan + Chongqing = 6 targets)
         _, _, hb = self._req('POST', '/api/agent/heartbeat', {'hostname': 'spd-vps', 'uptime_seconds': 10}, agent_h)
         self.assertIn('speed_config', hb)
-        self.assertEqual(len(hb['speed_config']['targets']), 6)
-        self.assertEqual(hb['speed_config']['targets'][0]['name'], '四川电信')
-        self.assertEqual(hb['speed_config']['targets'][3]['name'], '重庆电信')
+        self.assertEqual(hb['speed_config']['targets'], [])
+        self.assertFalse(hb['speed_config']['enabled'])
         self.assertEqual(hb['speed_config']['trigger_at'], 0)
 
-        # Admin speed config GET & POST (custom provinces + Sichuan/Chongqing ordering + trigger_all)
+        # Admin speed config GET & POST (neutral administrative ordering + empty-save support + trigger_all)
         _, _, scfg = self._req('GET', '/api/admin/speed/config', headers=admin_h)
         self.assertEqual(len(scfg['provinces']), 31)
-        self.assertEqual(scfg['provinces'][:2], ['四川', '重庆'])
+        self.assertEqual(scfg['provinces'][:2], ['北京', '天津'])
+        self.assertEqual(scfg['config']['targets'], [])
         _, _, saved = self._req('POST', '/api/admin/speed/config', {
             'targets': ['浙江电信', '四川电信', '北京电信'],
             'interval': 43200,
             'enabled': True,
             'trigger_all': True,
         }, admin_h)
-        self.assertEqual(saved['config']['targets'], ['四川电信', '北京电信', '浙江电信'])
+        self.assertEqual(saved['config']['targets'], ['北京电信', '浙江电信', '四川电信'])
         self.assertEqual(saved['triggered'], 1)
         _, _, hb_cfg = self._req('POST', '/api/agent/heartbeat', {'hostname': 'spd-vps', 'uptime_seconds': 12}, agent_h)
-        self.assertEqual([t['name'] for t in hb_cfg['speed_config']['targets']], ['四川电信', '北京电信', '浙江电信'])
+        self.assertEqual([t['name'] for t in hb_cfg['speed_config']['targets']], ['北京电信', '浙江电信', '四川电信'])
         self.assertGreater(hb_cfg['speed_config']['trigger_at'], 0)
+
+        # Clearing targets to [] persists empty list and does not trigger nodes
+        _, _, cleared = self._req('POST', '/api/admin/speed/config', {
+            'targets': [],
+            'interval': 43200,
+            'enabled': True,
+            'trigger_all': True,
+        }, admin_h)
+        self.assertEqual(cleared['config']['targets'], [])
+        self.assertEqual(cleared['triggered'], 0)
+        # Re-select for subsequent trigger test
+        self._req('POST', '/api/admin/speed/config', {
+            'targets': ['北京电信', '浙江电信', '四川电信'],
+            'interval': 43200,
+            'enabled': True,
+        }, admin_h)
 
         # Admin triggers immediate speedtest
         _, _, trig = self._req('POST', f'/api/admin/nodes/{nid}/speedtest/trigger', {}, admin_h)

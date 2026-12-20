@@ -449,6 +449,9 @@
 .load-empty{padding:26px 8px;text-align:center}
 /* 概览页顶部三网延迟卡（原版风格：自由选省浮层 + 24h 迷你曲线 + 丢包率） */
 .ov-lat-card{padding:16px 20px 14px;margin-top:0;overflow:visible}
+.ov-lat-card.is-collapsed-empty{padding:12px 20px}
+.ov-lat-card.is-collapsed-empty .ov-lat-head{margin-bottom:0}
+.km-pulse-stack.is-empty{display:none}
 .ov-lat-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px}
 .ov-lat-head h3{margin:0;font-size:15.5px;font-weight:700;color:#122d26}
 .ov-lat-right{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}

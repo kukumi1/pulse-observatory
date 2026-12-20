@@ -6,14 +6,10 @@ import math
 import time
 from collections import defaultdict
 
-# All 31 mainland provinces with capital cities for CAICT (globalspeed) server matching.
-# Sichuan and Chongqing are placed first as the default speedtest targets.
+# All 31 mainland provinces with capital cities for CAICT (globalspeed) server matching
+# ordered neutrally by standard administrative geographic regions (no default region bias).
 SPEED_PROVINCES: tuple[tuple[str, str], ...] = (
-    ('四川', '成都'),
-    ('重庆', '重庆'),
     ('北京', '北京'),
-    ('上海', '上海'),
-    ('广东', '广州'),
     ('天津', '天津'),
     ('河北', '石家庄'),
     ('山西', '太原'),
@@ -21,6 +17,7 @@ SPEED_PROVINCES: tuple[tuple[str, str], ...] = (
     ('辽宁', '沈阳'),
     ('吉林', '长春'),
     ('黑龙江', '哈尔滨'),
+    ('上海', '上海'),
     ('江苏', '南京'),
     ('浙江', '杭州'),
     ('安徽', '合肥'),
@@ -30,8 +27,11 @@ SPEED_PROVINCES: tuple[tuple[str, str], ...] = (
     ('河南', '郑州'),
     ('湖北', '武汉'),
     ('湖南', '长沙'),
+    ('广东', '广州'),
     ('广西', '南宁'),
     ('海南', '海口'),
+    ('重庆', '重庆'),
+    ('四川', '成都'),
     ('贵州', '贵阳'),
     ('云南', '昆明'),
     ('西藏', '拉萨'),
@@ -50,11 +50,9 @@ ALL_SPEED_TARGETS: tuple[dict[str, str], ...] = tuple(
     for car in SPEED_CARRIERS
 )
 
-DEFAULT_SPEED_PROVINCES: tuple[str, ...] = ('四川', '重庆')
+DEFAULT_SPEED_PROVINCES: tuple[str, ...] = ()
 
-SPEED_TARGETS: tuple[dict[str, str], ...] = tuple(
-    t for t in ALL_SPEED_TARGETS if t['region'] in DEFAULT_SPEED_PROVINCES
-)
+SPEED_TARGETS: tuple[dict[str, str], ...] = ()
 
 SPEED_TARGET_MAP: dict[str, dict[str, str]] = {t['name']: t for t in ALL_SPEED_TARGETS}
 SPEED_TARGET_ORDER: dict[str, int] = {t['name']: idx for idx, t in enumerate(ALL_SPEED_TARGETS)}
@@ -179,23 +177,22 @@ def _with_fallback(target: dict[str, str]) -> dict:
 def speed_targets_payload(names: list[str] | tuple[str, ...] | None = None) -> list[dict]:
     """Return speedtest target definitions (with fallback endpoints) for the selected targets."""
     if not names:
-        return [_with_fallback(t) for t in SPEED_TARGETS]
+        return []
     out: list[dict] = []
     seen: set[str] = set()
     for name in names:
         if name in SPEED_TARGET_MAP and name not in seen:
             seen.add(name)
             out.append(_with_fallback(SPEED_TARGET_MAP[name]))
-    return out or [_with_fallback(t) for t in SPEED_TARGETS]
+    return out
 
 
 def load_speed_config(conn) -> dict:
-    """Load persisted single-thread speedtest configuration from app_settings."""
-    default_names = [t['name'] for t in SPEED_TARGETS]
+    """Load persisted single-thread speedtest configuration from app_settings (default unselected)."""
     default_cfg = {
         'enabled': True,
         'interval': SPEED_INTERVAL,
-        'targets': default_names,
+        'targets': [],
     }
     try:
         row = conn.execute(
@@ -212,9 +209,13 @@ def load_speed_config(conn) -> dict:
         return default_cfg
     if not isinstance(raw, dict):
         return default_cfg
-    names = [n for n in (raw.get('targets') or []) if isinstance(n, str) and n in SPEED_TARGET_MAP]
-    if not names:
-        names = default_names
+    seen: set[str] = set()
+    names: list[str] = []
+    for n in (raw.get('targets') or []):
+        if isinstance(n, str) and n in SPEED_TARGET_MAP and n not in seen:
+            seen.add(n)
+            names.append(n)
+    names.sort(key=lambda n: SPEED_TARGET_ORDER.get(n, 999))
     interval = raw.get('interval', SPEED_INTERVAL)
     if type(interval) is not int or not (interval == 0 or 1800 <= interval <= 86400):
         interval = SPEED_INTERVAL
@@ -227,12 +228,12 @@ def load_speed_config(conn) -> dict:
 
 
 def validate_speed_config(body: dict) -> dict:
-    """Validate admin-submitted speedtest target & schedule configuration."""
+    """Validate admin-submitted speedtest target & schedule configuration (0..MAX_SELECTED_SPEED_TARGETS)."""
     if not isinstance(body, dict):
         raise ValueError('测速配置格式无效')
     raw_targets = body.get('targets')
-    if not isinstance(raw_targets, list) or not 1 <= len(raw_targets) <= MAX_SELECTED_SPEED_TARGETS:
-        raise ValueError(f'测速点需选择 1–{MAX_SELECTED_SPEED_TARGETS} 个')
+    if not isinstance(raw_targets, list) or not 0 <= len(raw_targets) <= MAX_SELECTED_SPEED_TARGETS:
+        raise ValueError(f'测速点最多可选择 {MAX_SELECTED_SPEED_TARGETS} 个')
     cleaned: list[str] = []
     seen: set[str] = set()
     for name in raw_targets:
@@ -241,7 +242,6 @@ def validate_speed_config(body: dict) -> dict:
         if name not in seen:
             seen.add(name)
             cleaned.append(name)
-    # Keep deterministic province order (Sichuan first, then BJ/SH/GD, then remaining provinces)
     cleaned.sort(key=lambda n: SPEED_TARGET_ORDER.get(n, 999))
     interval = body.get('interval', SPEED_INTERVAL)
     if type(interval) is not int or not (interval == 0 or 1800 <= interval <= 86400):

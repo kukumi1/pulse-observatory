@@ -38,8 +38,7 @@ const CUSTOM_PALETTE=[
   {color:'#0f766e',sw:'sw-c9',cls:'c9'},
 ];
 const REGION_GROUPS=[
-  ['常用',['四川','北京','上海','广东']],
-  ['华北',['北京','河北','山西','内蒙古','天津']],
+  ['华北',['北京','天津','河北','山西','内蒙古']],
   ['东北',['辽宁','吉林','黑龙江']],
   ['华东',['上海','江苏','浙江','安徽','福建','江西','山东']],
   ['华中',['河南','湖北','湖南']],
@@ -53,7 +52,6 @@ const Y_MODES=[
   {value:'auto',label:'自适应',tip:'上下界紧贴当前可见线路与缩放区间的实际波动范围，方便看细微抖动'},
 ];
 const CARRIER_LIST=['电信','联通','移动','教育网'];
-const QUICK_PROVINCES=['四川','北京','上海','广东'];
 const LAT_RANGE_TABS = [['live','实时'],['4h','4h'],['24h','24h'],['7d','7d'],['30d','30d']];
 const MAX_PINNED=3;
 const MIN_ZOOM_SPAN=0.04;
@@ -69,7 +67,11 @@ const obs={
   latFamily:'ipv4',
   latSource:'auto',   // 'auto' | 'custom' | 'cn'
   customHidden:new Set(),
-  latRegion:'四川',
+  cnDisplayPairs:[],  // [{name, region, carrier}] configured globally in admin
+  cnHidden:new Set(),
+  tempOvProv:'',      // visitor temporary province override on overview card
+  tempLatProv:'',     // visitor temporary province override on latency tab
+  latRegion:'',
   latCarriers:new Set(['电信','联通','移动']),
   pinned:[],          // [{region, carrier}] max 3
   provMenuOpen:false,
@@ -103,7 +105,7 @@ const obs={
   routeMode:'hop',
   routeProto:'tcp',
   routeFamily:'ipv4',
-  routeRegion:'四川',
+  routeRegion:'',
   routeCarrier:'',
   routeProvMenuOpen:false,
   routeProtoMenuOpen:false,
@@ -1206,13 +1208,19 @@ function renderMatrixDropdown(mode,regions,cnList){
     return `<div class="mtx-group-title">${esc(gName)}</div>${rows}`;
   }).join('');
 
-  return `<div class="mtx-pop ${mode==='pin'?'is-pin':''}" role="dialog" aria-label="${mode==='base'?'选择基准省份':'添加跨省对比'}"><div class="mtx-head"><span></span><span>电信</span><span>联通</span><span>移动</span></div><div class="mtx-body">${sections}</div></div>`;
+  const resetTop=mode==='base'&&obs.tempLatProv
+    ?`<div class="spd-pop-top"><button type="button" class="ov-pg-btn spd-all-btn" data-obs-select-prov="">${obs.cnDisplayPairs.length?'★ 恢复后台默认展示':'× 清除临时省份选择'}</button></div>`
+    :'';
+  return `<div class="mtx-pop ${mode==='pin'?'is-pin':''}" role="dialog" aria-label="${mode==='base'?'选择基准省份':'添加跨省对比'}">${resetTop}<div class="mtx-head"><span></span><span>电信</span><span>联通</span><span>移动</span></div><div class="mtx-body">${sections}</div></div>`;
 }
 
-function resolveLatencyMode(hasCustom){
+function resolveLatencyMode(hasCustom,node=null){
   if(!hasCustom)return 'cn';
   if(obs.latSource==='cn')return 'cn';
-  return 'custom';
+  if(obs.latSource==='custom')return 'custom';
+  const pinnedCustom=Boolean(node&&node.overview_latency?.mode==='custom');
+  if(pinnedCustom||(!obs.cnDisplayPairs.length&&!obs.tempLatProv))return 'custom';
+  return 'cn';
 }
 
 function renderCustomLatencyBox(nodeId,customCount){
@@ -1291,9 +1299,9 @@ function renderCustomLatencyBox(nodeId,customCount){
   return `<section class="card live-card mon-card mon-custom-card"><div class="mon-head"><div class="mon-head-l"><h3>持续监测</h3>${srcTabs}</div>${topCtl}</div>${rangeBar}<div class="mon-controls"><div class="mon-series-bar">${chartTools}</div><div class="mon-custom-chips">${chipsHtml}</div></div><div class="mon-chart-wrap" id="mon-chart-wrap">${mainChartHtml}</div>${sliderHtml}<div class="mon-tbl-wrap"><table class="mon-tbl"><thead><tr><th>目标</th><th>质量 / 丢包</th><th class="mon-num">Avg</th><th class="mon-num">Jitter</th><th class="mon-num">Loss</th><th class="mon-num">Last</th></tr></thead><tbody>${tableRows}</tbody></table></div></section>`;
 }
 
-function renderCnLatencyBox(nodeId,hasCustom=false,customCount=0,lacksIpv6=false){
+function renderCnLatencyBox(nodeId,hasCustom=false,customCount=0,lacksIpv6=false,node=null){
   if(obs.latRange==='6h')obs.latRange='4h';
-  if(resolveLatencyMode(hasCustom)==='custom'){
+  if(resolveLatencyMode(hasCustom,node)==='custom'){
     return renderCustomLatencyBox(nodeId,customCount);
   }
   const key=latKey(nodeId,obs.latRange,obs.latFamily,'cn');
@@ -1313,9 +1321,109 @@ function renderCnLatencyBox(nodeId,hasCustom=false,customCount=0,lacksIpv6=false
     return `<section class="card live-card mon-card"><div class="mon-head"><div class="mon-head-l"><h3>持续监测</h3>${srcTabs}</div>${topCtl}</div>${rangeBar}<div class="live-unavailable"><span>⌁</span><h3>暂无国内三网观测数据</h3><p>该节点暂未收录全国三网 TCP 延迟采样，等待定时采集更新。</p></div></section>${chinaMapCard(data.province_map||{})}`;
   }
   const regions=[...new Set(cnList.map(t=>t.region).filter(Boolean))];
-  if(!obs.latRegion||!regions.includes(obs.latRegion)){
-    obs.latRegion=QUICK_PROVINCES.find(p=>regions.includes(p))||regions[0]||'';
+  const tempProv=obs.tempLatProv&&regions.includes(obs.tempLatProv)?obs.tempLatProv:'';
+  const checkedPairs=obs.cnDisplayPairs.filter(p=>cnList.some(t=>t.region===p.region&&t.carrier===p.carrier));
+  const checkedProvs=[...new Set(checkedPairs.map(p=>p.region))];
+  const singleCheckedProv=!tempProv&&checkedProvs.length===1&&checkedPairs.length===3?checkedProvs[0]:'';
+
+  // Case 1: Nothing checked in admin AND visitor hasn't picked a temporary province yet
+  if(!tempProv&&!checkedPairs.length){
+    obs.latRegion='';
+    const provTrigger=`<div class="mon-dd-box"><button type="button" class="mon-prov-pill ${obs.provMenuOpen?'is-open':''}" data-obs-prov-toggle aria-expanded="${obs.provMenuOpen}"><span class="mon-pin-ico" aria-hidden="true">⌖</span><span>选择省份</span><span class="mon-caret" aria-hidden="true">▾</span></button>${obs.provMenuOpen?renderMatrixDropdown('base',regions,cnList):''}</div>`;
+    return `<section class="card live-card mon-card"><div class="mon-head"><div class="mon-head-l"><h3>持续监测</h3>${srcTabs}</div>${topCtl}</div>${rangeBar}<div class="mon-controls"><div class="mon-series-bar"><div class="mon-series-row">${provTrigger}</div></div></div><div class="live-unavailable"><span>⌖</span><h3>未勾选默认展示省份</h3><p>点击上方「选择省份」或点击下方全国地图中的任意省份，即可临时查看后台自动采集的三网延迟曲线。</p></div></section>${chinaMapCard(data.province_map||{})}`;
   }
+
+  // Case 2: Multi-item / custom-subset checked in admin (no visitor single-province temp override)
+  if(!tempProv&&!singleCheckedProv){
+    obs.latRegion=checkedProvs[0]||'';
+    const ddLabel=checkedProvs.length===1?`${checkedProvs[0]} (${checkedPairs.length})`:`已选三网 (${checkedPairs.length})`;
+    const provTrigger=`<div class="mon-dd-box"><button type="button" class="mon-prov-pill ${obs.provMenuOpen?'is-open':''}" data-obs-prov-toggle aria-expanded="${obs.provMenuOpen}"><span class="mon-pin-ico" aria-hidden="true">⌖</span><span>${esc(ddLabel)}</span><span class="mon-caret" aria-hidden="true">▾</span></button>${obs.provMenuOpen?renderMatrixDropdown('base',regions,cnList):''}</div>`;
+    const checkedKeys=new Set(checkedPairs.map(p=>`${p.region}|${p.carrier}`));
+    obs.pinned=obs.pinned.filter(p=>cnList.some(t=>t.region===p.region&&t.carrier===p.carrier)&&!checkedKeys.has(`${p.region}|${p.carrier}`)).slice(0,MAX_PINNED);
+
+    const allScopeSeries=[];
+    const activeSeries=[];
+    checkedPairs.forEach((pair,idx)=>{
+      const t=cnList.find(x=>x.region===pair.region&&x.carrier===pair.carrier);
+      if(!t)return;
+      const pal=CUSTOM_PALETTE[idx%CUSTOM_PALETTE.length];
+      const skey=`${t.region}|${t.carrier}`;
+      const hidden=obs.cnHidden.has(skey);
+      const sObj={
+        key:skey,
+        label:`${t.region} ${t.carrier}`,
+        color:pal.color,
+        sw:pal.sw,
+        cls:pal.cls,
+        stats:t.stats||{},
+        peakStats:t.peak_stats||{},
+        points:t.points||[],
+        hidden,
+      };
+      allScopeSeries.push(sObj);
+      if(!hidden)activeSeries.push(sObj);
+    });
+    obs.pinned.forEach((p,i)=>{
+      const t=cnList.find(x=>x.region===p.region&&x.carrier===p.carrier);
+      if(!t)return;
+      const pal=PIN_PALETTE[i%PIN_PALETTE.length];
+      const sObj={
+        key:`${t.region}|${t.carrier}`,
+        label:`${t.region} ${t.carrier}`,
+        color:pal.color,
+        sw:pal.sw,
+        stats:t.stats||{},
+        peakStats:t.peak_stats||{},
+        points:t.points||[],
+      };
+      allScopeSeries.push(sObj);
+      activeSeries.push(sObj);
+    });
+
+    const carrierChips=allScopeSeries.filter(s=>checkedKeys.has(s.key)).map(s=>{
+      const st=s.stats||{};
+      const lastTxt=typeof st.last_ms==='number'?`<b class="mon-chip-ms ${latTone(st.last_ms)}">${st.last_ms.toFixed(1)} ms</b>`:'';
+      const lossTxt=typeof st.fail_rate==='number'?`<b class="mon-chip-loss ${lossTone(st.fail_rate)}">${st.fail_rate.toFixed(1)}%</b>`:'';
+      return `<button type="button" class="mon-chip is-custom ${s.cls||''} ${s.hidden?'off':'on'}" data-obs-cn-toggle="${esc(s.key)}" aria-pressed="${!s.hidden}"><i class="mon-sw ${s.sw}"></i><span>${esc(s.label)}</span>${lastTxt}${lossTxt}</button>`;
+    }).join('');
+
+    const atLimit=obs.pinned.length>=MAX_PINNED;
+    const pinTrigger=`<div class="mon-dd-box"><button type="button" class="mon-pin-btn ${obs.pinMenuOpen?'is-open':''}" data-obs-pin-toggle ${atLimit?'disabled':''} aria-expanded="${obs.pinMenuOpen}">＋ 对比</button>${atLimit?'<span class="mon-pin-limit">最多钉 3 条，先移除一条</span>':''}${obs.pinMenuOpen&&!atLimit?renderMatrixDropdown('pin',regions,cnList):''}</div>`;
+    const pinnedRow=obs.pinned.length
+      ?`<div class="mon-pinned-row">${obs.pinned.map((p,i)=>{
+        const pal=PIN_PALETTE[i%PIN_PALETTE.length];
+        const pst=cnList.find(x=>x.region===p.region&&x.carrier===p.carrier)?.stats||{};
+        const pLast=typeof pst.last_ms==='number'?`<b class="mon-chip-ms ${latTone(pst.last_ms)}">${pst.last_ms.toFixed(1)} ms</b>`:'';
+        const pLoss=typeof pst.fail_rate==='number'?`<b class="mon-chip-loss ${lossTone(pst.fail_rate)}">${pst.fail_rate.toFixed(1)}%</b>`:'';
+        return `<button type="button" class="mon-chip on is-pinned" data-obs-pin-remove="${i}"><i class="mon-sw ${pal.sw}"></i><span>${esc(p.region)} ${esc(p.carrier)}</span>${pLast}${pLoss}<em aria-hidden="true">×</em></button>`;
+      }).join('')}</div>`
+      :'';
+    const curYMeta=Y_MODES.find(m=>m.value===obs.yMode)||Y_MODES[0];
+    const chartTools=`<div class="mon-tools" role="group" aria-label="图表视图设置"><div class="seg tight mon-metric-seg" role="group" aria-label="指标">${[['latency','延迟'],['loss','丢包率']].map(([k,lb])=>`<button type="button" data-obs-lat-metric="${k}" class="${obs.latMetric===k?'on':''}" aria-pressed="${obs.latMetric===k}">${lb}</button>`).join('')}</div><button type="button" class="mon-tool-btn ${obs.smooth?'on':''}" data-obs-toggle-opt="smooth" title="对单点孤立尖刺做中值削峰并轻度平滑曲线（悬停与表格仍保留真实原值）">削峰平滑 <b>${obs.smooth?'开':'关'}</b></button><button type="button" class="mon-tool-btn ${obs.connectGaps?'on':''}" data-obs-toggle-opt="connectGaps" title="用细虚线跨接偶发失败缺口">断点连线 <b>${obs.connectGaps?'开':'关'}</b></button><button type="button" class="mon-tool-btn on" data-obs-ymode-cycle title="${esc(curYMeta.tip)}">纵轴 <b>${curYMeta.label}</b></button><button type="button" class="mon-tool-btn ${obs.showExtrema?'on':''}" data-obs-toggle-opt="showExtrema" title="标出每条曲线在当前视口内的最高与最低极值">极值标记 <b>${obs.showExtrema?'开':'关'}</b></button></div>`;
+
+    const nowTs=data.now||Math.floor(Date.now()/1000);
+    const winSec=data.window_seconds||({'1h':3600,live:7200,'4h':14400,'6h':21600,'24h':86400,'7d':604800,'30d':2592000}[obs.latRange]||14400);
+    obs.lastRenderCtx={nodeId,activeSeries,allScopeSeries,nowTs,winSec};
+    const cnEmptyMsg=(obs.latFamily==='ipv6'&&!anyCnSample)
+      ?{html:`<div class="mon-chart-empty is-nov6"><p>当前节点在此窗口内无可用 IPv6 延迟样本（可能未配置公网 IPv6）。</p><button type="button" class="nov6-switch-btn" data-obs-lat-family="ipv4">切换至 IPv4 查看</button></div>`}
+      :(activeSeries.length===0?'当前已隐藏全部已选曲线，点击上方运营商胶囊即可恢复。':undefined);
+    const mainChartHtml=buildMainChartSvg(activeSeries,allScopeSeries,nowTs,winSec,cnEmptyMsg);
+    const thumbSvg=buildThumbnailSvg(activeSeries,nowTs,winSec);
+    const sliderHtml=thumbSvg
+      ?`<div class="mon-slider-row"><div class="mon-slider-track" id="mon-slider-track" aria-label="时间范围拖动缩放条">${thumbSvg}<div class="mon-slider-mask left" id="mon-sl-mask-l"></div><div class="mon-slider-mask right" id="mon-sl-mask-r"></div><div class="mon-slider-sel" id="mon-sl-sel" data-mon-sl="pan"></div><button type="button" class="mon-slider-handle left" id="mon-sl-hl" data-mon-sl="start" aria-label="拖动调整起始时间"><i></i></button><button type="button" class="mon-slider-handle right" id="mon-sl-hr" data-mon-sl="end" aria-label="拖动调整结束时间"><i></i></button></div><button type="button" class="mon-slider-reset" id="mon-sl-reset" data-obs-zoom-reset ${isFullZoom(obs.zoom)?'disabled':''}>恢复全部</button></div>`
+      :'';
+    const tableSource=activeSeries.length?activeSeries:allScopeSeries;
+    const tableRows=tableSource.map(s=>{
+      const st=s.stats||{};
+      const failCls=typeof st.fail_rate==='number'&&st.fail_rate>=1?'obs-fail-high':'';
+      const avgVal=st.avg_ms??st.median_ms;
+      return `<tr class="mon-stat-row" data-mon-row-key="${esc(s.key)}"><td class="mon-td-name"><i class="mon-sw ${s.sw}"></i><span>${esc(s.label)}</span></td><td class="mon-td-pulse">${pulseStripSvg(s.points,nowTs,winSec)}</td><td class="mon-num">${fmtShortMs(avgVal)}</td><td class="mon-num">${fmtShortMs(st.jitter_ms)}</td><td class="mon-num ${failCls}">${fmtPct(st.fail_rate)}</td><td class="mon-num">${fmtShortMs(st.last_ms)}</td></tr>`;
+    }).join('');
+    return `<section class="card live-card mon-card"><div class="mon-head"><div class="mon-head-l"><h3>持续监测</h3>${srcTabs}</div>${topCtl}</div>${rangeBar}<div class="mon-controls"><div class="mon-series-bar"><div class="mon-series-row">${provTrigger}${pinTrigger}</div>${chartTools}</div><div class="mon-custom-chips">${carrierChips}</div>${pinnedRow}</div><div class="mon-chart-wrap" id="mon-chart-wrap">${mainChartHtml}</div>${sliderHtml}<div class="mon-tbl-wrap"><table class="mon-tbl"><thead><tr><th>目标</th><th>质量 / 丢包</th><th class="mon-num">Avg</th><th class="mon-num">Jitter</th><th class="mon-num">Loss</th><th class="mon-num">Last</th></tr></thead><tbody>${tableRows}</tbody></table></div></section>${chinaMapCard(data.province_map||{})}`;
+  }
+
+  // Case 3: Single province (either single province checked in admin like 江苏, or visitor temp-picked a province)
+  obs.latRegion=tempProv||singleCheckedProv;
   obs.pinned=obs.pinned.filter(p=>cnList.some(t=>t.region===p.region&&t.carrier===p.carrier)&&!(p.region===obs.latRegion&&obs.latCarriers.has(p.carrier))).slice(0,MAX_PINNED);
 
   const curTargets=cnList.filter(t=>t.region===obs.latRegion);
@@ -1558,7 +1666,7 @@ function clearSpeedBarHover(boxEl){
 
 function renderSpeedProvPop(activeRegion,availRegions){
   const allBtn=`<div class="spd-pop-top"><button type="button" class="ov-pg-btn spd-all-btn${activeRegion==='全部'?' on':''}" data-obs-speed-region="全部">全部地区（已测 ${availRegions.size} 省）</button></div>`;
-  const groups=REGION_GROUPS.slice(1).map(([grp,provs])=>{
+  const groups=REGION_GROUPS.map(([grp,provs])=>{
     const btns=provs.map(p=>{
       const has=availRegions.has(p);
       return `<button type="button" class="ov-pg-btn${p===activeRegion?' on':''}${has?'':' is-dim'}" data-obs-speed-region="${esc(p)}"${has?'':' disabled'}>${esc(p)}</button>`;
@@ -1580,9 +1688,9 @@ function renderSpeedBox(nodeId){
   }
   const data=entry.data||{};
   const rounds=Array.isArray(data.rounds)?data.rounds:[];
-  const updatedText=data.updated_at?`更新于 ${fmtMdHm(data.updated_at)}`:'等待 Agent 首轮单线程测速（四川 / 重庆三网公开节点）';
+  const updatedText=data.updated_at?`更新于 ${fmtMdHm(data.updated_at)}`:'等待 Agent 按后台已选测速点执行单线程测速';
   if(!rounds.length){
-    return `<section class="card live-card spd-shell"><div class="intl-head"><div><h3>单线程测速</h3><div class="intl-updated">${esc(updatedText)}</div></div></div>${dirTabs}<div class="live-unavailable"><span>⌁</span><h3>暂无单线程测速记录</h3><p>暂未采集单线程回程（上传）与去程（下载）测速记录，节点将按周期通过公开测速点自动更新。</p></div></section>`;
+    return `<section class="card live-card spd-shell"><div class="intl-head"><div><h3>单线程测速</h3><div class="intl-updated">${esc(updatedText)}</div></div></div>${dirTabs}<div class="live-unavailable"><span>⌁</span><h3>暂无单线程测速记录</h3><p>暂未采集单线程回程（上传）与去程（下载）测速记录；在后台「质量检测 → 单线程测速配置」勾选省份后，节点将按周期自动更新。</p></div></section>`;
   }
   const totalRounds=rounds.length;
   if(obs.speedRoundOffset>=totalRounds)obs.speedRoundOffset=totalRounds-1;
@@ -1594,10 +1702,7 @@ function renderSpeedBox(nodeId){
   const isReturn=obs.speedDir==='return';
   const rawList=Array.isArray(curRoundObj[obs.speedDir])?curRoundObj[obs.speedDir]:[];
   const byTarget=new Map(rawList.map(r=>[r.target,r]));
-  const cfgTargets=Array.isArray(data.targets)&&data.targets.length?data.targets:[
-    '四川电信','四川联通','四川移动','重庆电信','重庆联通','重庆移动'
-  ];
-  // Merge configured targets (Sichuan first) with any historical targets in this round
+  const cfgTargets=Array.isArray(data.targets)&&data.targets.length?data.targets:[];
   const allTargets=[...cfgTargets];
   for(const r of rawList)if(!allTargets.includes(r.target))allTargets.push(r.target);
 
@@ -1776,7 +1881,7 @@ function hopLocationHtml(h){
 }
 
 function renderRouteProvGrid(activeProv,availSet){
-  const groups=REGION_GROUPS.slice(1).map(([grp,provs])=>{
+  const groups=REGION_GROUPS.map(([grp,provs])=>{
     const btns=provs.map(p=>{
       const has=availSet.has(p);
       return `<button type="button" class="ov-pg-btn${p===activeProv?' on':''}${has?'':' is-dim'}" data-obs-route-prov="${esc(p)}"${has?'':' disabled'}>${esc(p)}</button>`;
@@ -1857,7 +1962,8 @@ function renderRoutesBox(nodeId){
   const availRegions=new Set(famPool.map(r=>r.region).filter(Boolean));
   const regions=[...availRegions];
   if(!obs.routeRegion||!availRegions.has(obs.routeRegion)){
-    obs.routeRegion=availRegions.has('四川')?'四川':(availRegions.has('重庆')?'重庆':(availRegions.has('上海')?'上海':(regions[0]||'')));
+    const pref=[obs.tempLatProv,obs.tempOvProv,...obs.cnDisplayPairs.map(p=>p.region)].find(p=>p&&availRegions.has(p));
+    obs.routeRegion=pref||(regions[0]||'');
   }
   const byCarrier=new Map();
   for(const r of famPool){
@@ -2184,6 +2290,7 @@ function resolveOverviewView(node){
   const cfg=node?.overview_latency&&typeof node.overview_latency==='object'?node.overview_latency:{mode:'cn',target_ids:[]};
   const cfgMode=cfg.mode==='custom'?'custom':'cn';
   const cfgIds=Array.isArray(cfg.target_ids)?cfg.target_ids.filter(id=>byId.has(id)):[];
+  const hasCn=obs.cnDisplayPairs.length>0||Boolean(obs.tempOvProv);
 
   if(ov){
     if(ov.mode==='cn'){
@@ -2196,7 +2303,7 @@ function resolveOverviewView(node){
       return {mode:'custom',hasCustom:true,customList,picked:customList.slice(0,6),activeTargetId:null,isAll:true};
     }
   }
-  if(ov||cfgMode==='custom'){
+  if(ov||cfgMode==='custom'||!hasCn){
     const cfgSet=new Set(cfgIds);
     const defPicked=(cfgSet.size?customList.filter(c=>cfgSet.has(c.target_id)):customList).slice(0,6);
     return {mode:'custom',hasCustom:true,customList,picked:defPicked,activeTargetId:defPicked.length===1?defPicked[0].target_id:null,isAll:!cfgIds.length};
@@ -2221,14 +2328,17 @@ function renderOverviewCustomMenu(node,view){
   return `<div class="ov-custom-pop" role="dialog" aria-label="选择自定义延迟目标">${allRow}${rows}</div>`;
 }
 
-function renderOverviewProvGrid(site,availRegions){
+function renderOverviewProvGrid(activeSite,availRegions){
   const avail=new Set(availRegions);
+  const resetTop=obs.tempOvProv
+    ?`<div class="spd-pop-top"><button type="button" class="ov-pg-btn spd-all-btn" data-ov-pick-prov="">${obs.cnDisplayPairs.length?'★ 恢复后台默认展示':'× 收起临时省份'}</button></div>`
+    :'';
   const groups=REGION_GROUPS.map(([gName,provs])=>{
     const items=provs.filter(p=>!avail.size||avail.has(p));
     if(!items.length)return '';
-    return `<div class="ov-pg-title">${esc(gName)}</div><div class="ov-pg-grid">${items.map(p=>`<button type="button" class="ov-pg-btn ${p===site?'on':''}" data-ov-pick-prov="${esc(p)}">${esc(p)}</button>`).join('')}</div>`;
+    return `<div class="ov-pg-title">${esc(gName)}</div><div class="ov-pg-grid">${items.map(p=>`<button type="button" class="ov-pg-btn ${p===activeSite?'on':''}" data-ov-pick-prov="${esc(p)}">${esc(p)}</button>`).join('')}</div>`;
   }).join('');
-  return `<div class="ov-prov-pop" role="dialog" aria-label="选择延迟观测省份">${groups}</div>`;
+  return `<div class="ov-prov-pop" role="dialog" aria-label="选择延迟观测省份">${resetTop}${groups}</div>`;
 }
 
 function renderOverviewLatencyCard(node,site,family,win){
@@ -2281,15 +2391,40 @@ function renderOverviewLatencyCard(node,site,family,win){
   const winKey=win==='晚高峰'?'peak':'all';
   const entry=obs.latencyCache.get(latKey(node.id,'24h',fam,'cn'));
   const cnList=Array.isArray(entry?.data?.cn_targets)?entry.data.cn_targets:[];
-  const availRegions=[...new Set(cnList.map(t=>t.region).filter(Boolean))];
+  const availRegions=[...new Set([...cnList.map(t=>t.region).filter(Boolean),...Object.keys(node.network_summary?.cn||{})])];
   const summaryCn=node.network_summary?.cn||{};
+  const tempP=obs.tempOvProv;
+  const rawPairs=tempP
+    ?['电信','联通','移动'].map(c=>({name:tempP+c,region:tempP,carrier:c}))
+    :obs.cnDisplayPairs;
+  const activePairs=rawPairs.slice(0,6);
+  const checkedProvs=[...new Set(obs.cnDisplayPairs.map(x=>x.region))];
+  const activeHighlightProv=tempP||(checkedProvs.length===1?checkedProvs[0]:'');
+  const ddLabel=tempP
+    ?tempP
+    :(!obs.cnDisplayPairs.length
+      ?'选择省份'
+      :(checkedProvs.length===1&&obs.cnDisplayPairs.length===3
+        ?checkedProvs[0]
+        :`已选三网 (${activePairs.length}${obs.cnDisplayPairs.length>6?'/'+obs.cnDisplayPairs.length:''})`));
+  const dd=`<div class="mon-dd-box"><button type="button" class="ov-prov-btn ${obs.ovProvMenuOpen?'is-open':''}" data-ov-prov-toggle aria-expanded="${obs.ovProvMenuOpen}"><span class="mon-pin-ico" aria-hidden="true">⌖</span><span>${esc(ddLabel)}</span><span class="mon-caret" aria-hidden="true">▾</span></button>${obs.ovProvMenuOpen?renderOverviewProvGrid(activeHighlightProv,availRegions):''}</div>`;
+
+  if(!activePairs.length){
+    return `<section class="card live-card ov-lat-card is-collapsed-empty" id="ov-lat-card" data-ov-node="${node.id}" data-ov-mode="cn"><div class="ov-lat-head"><h3>延迟</h3><div class="ov-lat-right">${modeSeg}${dd}<button type="button" class="ov-more-btn" data-ov-jump-detail="cn" aria-label="查看完整延迟监测">›</button></div></div></section>`;
+  }
+
   const nodeNoV6=isV6&&(node?.ipv6_egress===false||node?.ipv6_configured===false)&&!cnList.some(t=>typeof t.stats?.median_ms==='number');
   if(nodeNoV6){
-    return `<section class="card live-card ov-lat-card" id="ov-lat-card" data-ov-node="${node.id}" data-ov-mode="cn"><div class="ov-lat-head"><h3>延迟</h3><div class="ov-lat-right">${modeSeg}${famSeg}<button type="button" class="ov-more-btn" data-ov-jump-detail="cn" aria-label="查看完整延迟监测">›</button></div></div><div class="ov-nov6-banner"><span>该节点无公网 IPv6 出口（纯 IPv4 节点），国内三网仅支持 IPv4 观测。</span><button type="button" class="nov6-switch-btn" data-switch-global-v4>切换至 IPv4</button></div></section>`;
+    return `<section class="card live-card ov-lat-card" id="ov-lat-card" data-ov-node="${node.id}" data-ov-mode="cn"><div class="ov-lat-head"><h3>延迟</h3><div class="ov-lat-right">${modeSeg}${famSeg}${dd}<button type="button" class="ov-more-btn" data-ov-jump-detail="cn" aria-label="查看完整延迟监测">›</button></div></div><div class="ov-nov6-banner"><span>该节点无公网 IPv6 出口（纯 IPv4 节点），国内三网仅支持 IPv4 观测。</span><button type="button" class="nov6-switch-btn" data-switch-global-v4>切换至 IPv4</button></div></section>`;
   }
-  const cols=['电信','联通','移动'].map(c=>{
-    const target=cnList.find(t=>t.region===site&&t.carrier===c);
-    const slot=summaryCn?.[site]?.[c]?.[fam];
+  const wide=activePairs.length===1;
+  const gridCls=wide?' is-c1':activePairs.length===2?' is-c2':activePairs.length>3?' is-multi':'';
+  const multiProv=new Set(activePairs.map(x=>x.region)).size>1||(!tempP&&obs.cnDisplayPairs.length!==3);
+  const cols=activePairs.map(pair=>{
+    const pReg=pair.region, c=pair.carrier;
+    const colTitle=multiProv?`${pReg}${c}`:c;
+    const target=cnList.find(t=>t.region===pReg&&t.carrier===c);
+    const slot=summaryCn?.[pReg]?.[c]?.[fam];
     const sumData=slot?.[winKey];
     const ms=sumData?.last_ms??sumData?.median_ms??target?.stats?.median_ms??null;
     const fr=sumData?.fail_rate??target?.stats?.fail_rate??null;
@@ -2303,10 +2438,9 @@ function renderOverviewLatencyCard(node,site,family,win){
     const lossHtml=typeof fr==='number'
       ?`<div class="ov-lat-loss ${lossHigh?'is-loss':''}">丢包 ${fr.toFixed(1)}%</div>`
       :`<div class="ov-lat-loss">暂无样本</div>`;
-    return `<div class="ov-lat-col"><div class="ov-lat-car">${c}${slot?.route_label?` <button type="button" class="ov-route-chip is-link" data-jump-route="${node.id}|${esc(site)}|${esc(c)}|${fam}" title="查看 ${esc(site+c)} 回程路由详情">${esc(slot.route_label)}</button>`:''}</div>${msHtml}${sparklineSvg(target?.points||[])}${lossHtml}</div>`;
+    return `<div class="ov-lat-col"><div class="ov-lat-car">${esc(colTitle)}${slot?.route_label?` <button type="button" class="ov-route-chip is-link" data-jump-route="${node.id}|${esc(pReg)}|${esc(c)}|${fam}" title="查看 ${esc(pReg+c)} 回程路由详情">${esc(slot.route_label)}</button>`:''}</div>${msHtml}${sparklineSvg(target?.points||[],{wide})}${lossHtml}</div>`;
   }).join('');
-  const dd=`<div class="mon-dd-box"><button type="button" class="ov-prov-btn ${obs.ovProvMenuOpen?'is-open':''}" data-ov-prov-toggle aria-expanded="${obs.ovProvMenuOpen}"><span class="mon-pin-ico" aria-hidden="true">⌖</span><span>${esc(site)}</span><span class="mon-caret" aria-hidden="true">▾</span></button>${obs.ovProvMenuOpen?renderOverviewProvGrid(site,availRegions):''}</div>`;
-  return `<section class="card live-card ov-lat-card" id="ov-lat-card" data-ov-node="${node.id}" data-ov-mode="cn"><div class="ov-lat-head"><h3>延迟</h3><div class="ov-lat-right">${modeSeg}${famSeg}${dd}<button type="button" class="ov-more-btn" data-ov-jump-detail="cn" aria-label="查看完整延迟监测">›</button></div></div><div class="ov-lat-grid">${cols}</div></section>`;
+  return `<section class="card live-card ov-lat-card" id="ov-lat-card" data-ov-node="${node.id}" data-ov-mode="cn"><div class="ov-lat-head"><h3>延迟</h3><div class="ov-lat-right">${modeSeg}${famSeg}${dd}<button type="button" class="ov-more-btn" data-ov-jump-detail="cn" aria-label="查看完整延迟监测">›</button></div></div><div class="ov-lat-grid${gridCls}">${cols}</div></section>`;
 }
 
 window.LiveObs={
@@ -2335,6 +2469,27 @@ window.LiveObs={
   },
   renderOverviewLatencyCard,
   renderCnLatencyBox,renderSpeedBox,renderIntlBox,renderRoutesBox,renderNetworkView,pruneDeletedNodes,
+  setCnDisplay(pairs){
+    obs.cnDisplayPairs=Array.isArray(pairs)?pairs:[];
+    const validKeys=new Set(obs.cnDisplayPairs.map(p=>`${p.region}|${p.carrier}`));
+    for(const k of [...obs.cnHidden]){
+      if(!validKeys.has(k))obs.cnHidden.delete(k);
+    }
+  },
+  setTempOverviewProv(prov){
+    obs.tempOvProv=typeof prov==='string'?prov:'';
+    obs.ovProvMenuOpen=false;
+  },
+  setTempLatencyProv(prov){
+    obs.tempLatProv=typeof prov==='string'?prov:'';
+    obs.latRegion=obs.tempLatProv;
+    obs.provMenuOpen=false;
+  },
+  toggleCnCheckedSeries(seriesKey){
+    if(!seriesKey)return;
+    if(obs.cnHidden.has(seriesKey))obs.cnHidden.delete(seriesKey);
+    else obs.cnHidden.add(seriesKey);
+  },
   toggleCustomSeries(targetId){
     const id=Number(targetId);
     if(!Number.isSafeInteger(id)||id<1)return;

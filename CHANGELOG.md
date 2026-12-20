@@ -2,6 +2,13 @@
 
 All notable changes to **Pulse Observatory (心率跳动)** are documented in this file.
 
+## [1.3.1] - 2026-12-20
+
+### Improved
+- **Symmetric Zero-Bias Latency Display (`自定义延迟任务` + `全国三网展示`)**: Decoupled background silent telemetry (which continues automatically collecting all 31 domestic provinces and 61 international targets for heatmaps, return-path traceroutes, and temporary visitor dropdowns) from public display selection; replaced the 154-row global target catalog table under **Latency Tasks** with a clean global **CN 3-Carrier Display (`全国三网展示`)** checkbox grid (`GET/POST /api/admin/latency/cn-display`) that defaults to unselected with zero hardcoded Sichuan / Beijing-Shanghai-Guangdong regional presets.
+- **Unified Public Home, Overview Card (Max 6) & Latency Chart Sync**: Synchronized public dashboard home views, single-machine Overview latency cards (displaying up to the first 6 checked items or collapsing cleanly when nothing is checked), and single-machine Latency monitoring charts (displaying all checked items) while retaining province dropdown menus for temporary visitor exploration with one-click reset to admin defaults.
+- **Neutral Opt-In Single-Thread Speedtest Configuration**: Removed hardcoded `Sichuan / Chongqing` and `Beijing-Shanghai-Guangdong` speedtest presets, default selections, and Sichuan-first ordering in `speed_catalog.py` and **Quality Checks → Single-Thread Speedtest**, defaulting to unselected (`targets: []`) and supporting zero-target clearing.
+
 ## [1.3.0] - 2026-12-20
 
 ### Added

@@ -396,27 +396,20 @@
             </div>
           </div>
         </section>
-        <section class="panel node-panel latency-panel panel-collapsible is-collapsed" data-collapse-panel="latency">
-          <div class="panel-head"><div class="panel-head-title" data-panel-toggle="latency"><h2>全球测速点</h2><p class="muted" id="target-count" aria-live="polite">国内三网采用 Zstatic CDN 公开 31 省双栈目录（93 节点），国际采用 AWS 36 区与主流公开双栈节点（61 节点），由 Agent 自动测量；公网不暴露目标主机。</p></div><div class="head-actions"><div class="ov-seg" role="group" aria-label="全球测速点视图切换"><button type="button" class="ov-seg-btn on" data-target-view="grid" aria-pressed="true">点选面板</button><button type="button" class="ov-seg-btn" data-target-view="table" aria-pressed="false">详细列表</button></div><button id="new-target" class="btn primary" type="button">＋ 新增测速点</button><details class="more-menu" id="target-more"><summary class="btn" aria-label="更多操作">更多 <i class="more-caret" aria-hidden="true"></i></summary><div class="more-pop" role="menu"><button id="sync-zstatic" class="more-item" type="button" role="menuitem"><strong>↻ 更新国内三网目录</strong><small>从 Zstatic 官网重新拉取 31 省 × 三网测速点地址（双栈）。仅在对方更换地址时需要，平时不用点。</small></button><button id="sync-intl" class="more-item" type="button" role="menuitem"><strong>↻ 更新国际测速点目录</strong><small>重新写入内置的 AWS 36 区与主流网站 / CDN / Telegram 测速点，已有的不会重复。</small></button></div></details><button type="button" class="btn panel-toggle-btn" data-panel-toggle="latency" aria-expanded="false" aria-controls="panel-body-latency"><span>展开</span><i class="panel-chevron" aria-hidden="true"></i></button></div></div>
-          <div class="panel-body" id="panel-body-latency" hidden>
-            <div class="filters latency-filters"><label class="field search"><span>搜索</span><input id="target-search" type="search" placeholder="省份、运营商、名称或主机" autocomplete="off"></label><label class="field"><span>类别</span><select id="target-category-filter"><option value="all">全部类别</option><option value="cn">国内三网</option><option value="intl">国际目标</option><option value="mesh">机器互测</option></select></label><label class="field"><span>协议</span><select id="target-family-filter" aria-label="按 IPv4 / IPv6 筛选显示"><option value="all">全部（IPv4 + IPv6）</option><option value="ipv4">仅看 IPv4</option><option value="ipv6">仅看 IPv6</option></select></label></div>
-            <div id="target-grid-wrap" class="tgt-grid-wrap">
-              <div class="target-preset-bar" role="toolbar" aria-label="全球测速点快捷选择">
-                <span class="tgt-preset-label">国内快捷</span>
-                <button type="button" class="btn small" data-target-preset="cn-all">全选国内</button>
-                <button type="button" class="btn small" data-target-preset="cn-sc-cq">川渝三网</button>
-                <button type="button" class="btn small" data-target-preset="cn-bsg">北上广三网</button>
-                <button type="button" class="btn small" data-target-preset="cn-top5">重点 5 省</button>
-                <button type="button" class="btn small" data-target-preset="cn-none">清空国内</button>
-                <span class="tgt-preset-sep" aria-hidden="true"></span>
-                <span class="tgt-preset-label">国际快捷</span>
-                <button type="button" class="btn small" data-target-preset="intl-all">全选国际</button>
-                <button type="button" class="btn small" data-target-preset="intl-rec">常用国际</button>
-                <button type="button" class="btn small" data-target-preset="intl-none">清空国际</button>
-              </div>
-              <div id="target-grid-body" class="tgt-grid-body"></div>
+        <section class="panel node-panel latency-panel panel-collapsible" id="cn-display-panel" data-collapse-panel="cn_display">
+          <div class="panel-head">
+            <div class="panel-head-title" data-panel-toggle="cn_display">
+              <h2>全国三网展示</h2>
+              <p class="muted" id="cn-display-count" aria-live="polite">默认不勾选任何省份（前台默认不主动展示国内三网卡片；后台仍全自动静默检测 31 省与国际节点，供地图、回程路由及访客临时切换查看）。</p>
             </div>
-            <div id="target-table-wrap" class="table-wrap" tabindex="0" aria-label="全球测速点表格" hidden><table><thead><tr><th scope="col">测速点名称</th><th scope="col">类别 / 地区</th><th scope="col">目标主机（仅后台可见）</th><th scope="col">24h 样本 / 状态</th><th scope="col">操作</th></tr></thead><tbody id="target-rows"></tbody></table></div><div id="target-empty" class="empty" hidden></div>
+            <div class="head-actions">
+              <button id="cn-display-all" class="btn" type="button">全选</button>
+              <button id="cn-display-clear" class="btn" type="button" disabled>清空</button>
+              <button type="button" class="btn panel-toggle-btn" data-panel-toggle="cn_display" aria-expanded="true" aria-controls="panel-body-cn_display"><span>收起</span><i class="panel-chevron" aria-hidden="true"></i></button>
+            </div>
+          </div>
+          <div class="panel-body" id="panel-body-cn_display">
+            <div id="cn-display-grid" class="speed-cfg-grid tgt-cn-grid" role="group" aria-label="全国 31 省三网展示勾选"></div>
           </div>
         </section>
       </section>
@@ -432,9 +425,9 @@
           </div>
         </section>
         <section class="panel speed-cfg-panel panel-collapsible is-collapsed" data-collapse-panel="speed">
-          <div class="panel-head"><div class="panel-head-title" data-panel-toggle="speed"><h2>单线程测速配置</h2><p class="muted" id="speed-cfg-count" aria-live="polite">自由选择全国 31 省 × 三网全球网测公开测速点（默认四川 + 重庆三网，最多 18 个）。</p></div><div class="head-actions"><select id="speed-cfg-interval" class="btn" aria-label="定时测速周期"><option value="86400" selected>每 24 小时</option><option value="43200">每 12 小时</option><option value="21600">每 6 小时</option><option value="0">仅手动触发</option></select><button type="button" class="btn sched-btn" data-open-task-run="speedtest" title="手动选择机器立即测速，或预约指定时间点执行"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg><span>选机 / 定时</span><span class="sched-badge" id="sched-badge-speedtest" hidden>0</span></button><button id="speed-cfg-save" class="btn" type="button">保存配置</button><button id="speed-cfg-save-run" class="btn primary" type="button" title="保存配置并向全部已接入节点立即触发测速">保存并立即测速</button><button type="button" class="btn panel-toggle-btn" data-panel-toggle="speed" aria-expanded="false" aria-controls="panel-body-speed"><span>展开</span><i class="panel-chevron" aria-hidden="true"></i></button></div></div>
+          <div class="panel-head"><div class="panel-head-title" data-panel-toggle="speed"><h2>单线程测速配置</h2><p class="muted" id="speed-cfg-count" aria-live="polite">自由选择全国 31 省 × 三网全球网测公开测速点（默认不选，勾选后按周期测速，最多 18 个）。</p></div><div class="head-actions"><select id="speed-cfg-interval" class="btn" aria-label="定时测速周期"><option value="86400" selected>每 24 小时</option><option value="43200">每 12 小时</option><option value="21600">每 6 小时</option><option value="0">仅手动触发</option></select><button type="button" class="btn sched-btn" data-open-task-run="speedtest" title="手动选择机器立即测速，或预约指定时间点执行"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg><span>选机 / 定时</span><span class="sched-badge" id="sched-badge-speedtest" hidden>0</span></button><button id="speed-cfg-save" class="btn" type="button">保存配置</button><button id="speed-cfg-save-run" class="btn primary" type="button" title="保存配置并向全部已接入节点立即触发测速">保存并立即测速</button><button type="button" class="btn panel-toggle-btn" data-panel-toggle="speed" aria-expanded="false" aria-controls="panel-body-speed"><span>展开</span><i class="panel-chevron" aria-hidden="true"></i></button></div></div>
           <div class="panel-body" id="panel-body-speed" hidden>
-            <div class="speed-cfg-bar"><button type="button" class="btn small" data-speed-preset="default">默认（川渝）</button><button type="button" class="btn small" data-speed-preset="sc">仅四川三网</button><button type="button" class="btn small" data-speed-preset="bsg">北上广三网</button><button type="button" class="btn small" data-speed-preset="clear">清空</button></div>
+            <div class="speed-cfg-bar"><button type="button" class="btn small" data-speed-preset="clear">清空</button></div>
             <div id="speed-cfg-grid" class="speed-cfg-grid"></div>
           </div>
         </section>

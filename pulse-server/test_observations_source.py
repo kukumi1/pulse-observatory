@@ -1028,6 +1028,45 @@ class CustomTargetOrderTests(unittest.TestCase):
         self.assertFalse(by_id[t_intl]['enabled'])
         self.assertTrue(by_id[t_custom]['enabled'])
 
+    def test_cn_latency_display_config_and_public_sync(self):
+        endpoint = '/api/admin/latency/cn-display'
+        self.api(endpoint, None, 401, admin=False)
+        self.api(endpoint, {'items': ['江苏电信']}, 403, admin=False)
+
+        init_cfg = self.api(endpoint)
+        self.assertEqual(init_cfg['items'], [])
+        self.assertEqual(len(init_cfg['provinces']), 31)
+        self.assertEqual(init_cfg['provinces'][:2], ['北京', '天津'])
+        self.assertEqual(init_cfg['carriers'], ['电信', '联通', '移动'])
+
+        pub0 = self.api('/api/nodes', admin=False)
+        self.assertEqual(pub0['cn_display'], [])
+        live0 = self.api('/api/nodes/live', admin=False)
+        self.assertEqual(live0['cn_display'], [])
+
+        for bad in (
+            {'items': 'not-a-list'},
+            {'items': ['未知省电信']},
+            {'items': [123]},
+        ):
+            self.api(endpoint, bad, 400)
+
+        saved = self.api(endpoint, {
+            'items': ['江苏移动', '上海联通', '江苏电信', '江苏移动', '北京电信'],
+        })
+        self.assertEqual(saved, {
+            'ok': True,
+            'items': ['北京电信', '上海联通', '江苏电信', '江苏移动'],
+        })
+        pub1 = self.api('/api/nodes', admin=False)
+        self.assertEqual(pub1['cn_display'], ['北京电信', '上海联通', '江苏电信', '江苏移动'])
+        live1 = self.api('/api/nodes/live', admin=False)
+        self.assertEqual(live1['cn_display'], ['北京电信', '上海联通', '江苏电信', '江苏移动'])
+
+        cleared = self.api(endpoint, {'items': []})
+        self.assertEqual(cleared, {'ok': True, 'items': []})
+        self.assertEqual(self.api('/api/nodes', admin=False)['cn_display'], [])
+
 
 class CompareLatencyTests(unittest.TestCase):
     def setUp(self):

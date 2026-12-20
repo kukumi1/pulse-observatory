@@ -303,14 +303,32 @@
     }
   }
 
-  /* Resolve the 3 latency pulse lines for a node (CN 3-carrier or bound custom tasks). */
+  function ensureActivePulses(ctx, onLoaded) {
+    const fam = ctx.state.family || 'IPv4';
+    if (ctx.state.tempSite) {
+      ensureRegionPulses(ctx.state.tempSite, fam, onLoaded);
+      return;
+    }
+    const pairs = Array.isArray(ctx.state.cnDisplayPairs) ? ctx.state.cnDisplayPairs.slice(0, 3) : [];
+    const seen = new Set();
+    for (const p of pairs) {
+      if (p.region && !seen.has(p.region)) {
+        seen.add(p.region);
+        ensureRegionPulses(p.region, fam, onLoaded);
+      }
+    }
+  }
+
+  /* Resolve the latency pulse lines for a node (checked CN 3-carrier items or bound custom tasks). */
   function resolveNodeLines(n, ctx) {
-    const site = ctx.state.site || '四川';
+    const tempSite = ctx.state.tempSite || '';
+    const cnPairs = Array.isArray(ctx.state.cnDisplayPairs) ? ctx.state.cnDisplayPairs : [];
     const fam = (ctx.state.family || 'IPv4').toLowerCase() === 'ipv6' ? 'ipv6' : 'ipv4';
     const customList = Array.isArray(n.network_summary?.custom) ? n.network_summary.custom : [];
+    const hasCn = Boolean(tempSite) || cnPairs.length > 0;
     const useCustom = customList.length > 0 && (
       km.customMode === 'custom' ||
-      (km.customMode === 'auto' && n.overview_latency?.mode === 'custom')
+      (km.customMode === 'auto' && (n.overview_latency?.mode === 'custom' || !hasCn))
     );
 
     if (useCustom) {
@@ -336,9 +354,16 @@
       });
     }
 
-    const regCache = km.regionPulses.get(`${site}|${fam}`)?.data?.[String(n.id)] || null;
-    return ['电信', '联通', '移动'].map(car => {
-      const slot = n.network_summary?.cn?.[site]?.[car]?.[fam];
+    const activePairs = tempSite
+      ? ['电信', '联通', '移动'].map(car => ({ region: tempSite, carrier: car, name: `${tempSite}${car}` }))
+      : cnPairs.slice(0, 3);
+    if (!activePairs.length) return [];
+
+    return activePairs.map(pair => {
+      const reg = pair.region;
+      const car = pair.carrier;
+      const regCache = km.regionPulses.get(`${reg}|${fam}`)?.data?.[String(n.id)] || null;
+      const slot = n.network_summary?.cn?.[reg]?.[car]?.[fam];
       const all = slot?.all;
       const ms = (typeof all?.last_ms === 'number' && Number.isFinite(all.last_ms))
         ? all.last_ms
@@ -350,12 +375,12 @@
       return {
         kind: 'cn',
         carrier: car,
-        label: `${site}${car}`,
+        label: pair.name || `${reg}${car}`,
         ms,
         failRate: fr,
         routeLabel: slot?.route_label || '',
         pulses,
-        jumpAttr: slot?.route_label ? `data-jump-route="${n.id}|${esc(site)}|${esc(car)}|${fam}"` : '',
+        jumpAttr: slot?.route_label ? `data-jump-route="${n.id}|${esc(reg)}|${esc(car)}|${fam}"` : '',
       };
     });
   }
@@ -377,6 +402,9 @@
       return { ms: null, failRate: null, pulses: [], noIpv6: true, label: '无 IPv6', tip: '该机器无可用公网 IPv6 出口（纯 IPv4 节点）' };
     }
     const lines = resolveNodeLines(n, ctx);
+    if (!lines.length) {
+      return { ms: null, failRate: null, pulses: [], unconfigured: true, label: '—', tip: '未勾选默认展示省份，可在顶部选择省份查看' };
+    }
     const withData = lines.filter(l => l.ms !== null || l.failRate !== null || l.pulses.length > 0);
     if (!withData.length) {
       return { ms: null, failRate: null, pulses: [], label: '待测', tip: '暂无延迟采样数据' };
@@ -599,7 +627,13 @@
       km.regionFilter = '';
     }
     const anyCustom = nodes.some(n => Array.isArray(n.network_summary?.custom) && n.network_summary.custom.length > 0);
-    const site = ctx.state.site || '四川';
+    const site = ctx.state.site || '';
+    const tempSite = ctx.state.tempSite || '';
+    const cnProvs = Array.isArray(ctx.state.cnDisplayProvinces) ? ctx.state.cnDisplayProvinces : [];
+    const cnPairs = Array.isArray(ctx.state.cnDisplayPairs) ? ctx.state.cnDisplayPairs : [];
+    const provBtnLabel = tempSite
+      ? tempSite
+      : (cnProvs.length > 1 ? `已选 (${Math.min(3, cnPairs.length)})` : (site || '选择省份'));
     const fam = ctx.state.family || 'IPv4';
 
     const regionTabs = `<div class="km-region-tabs" role="tablist" aria-label="按地区快速筛选">
@@ -607,8 +641,11 @@
       ${regions.map(r => `<button type="button" class="km-rtab${km.regionFilter === r.code ? ' on' : ''}" data-km-region="${esc(r.code)}" title="${esc(`${r.label} (${r.count} 台)`)}">${esc(r.code)}</button>`).join('')}
     </div>`;
 
+    const resetTop = tempSite
+      ? `<div class="spd-pop-top"><button type="button" class="ov-pg-btn spd-all-btn" data-km-pick-prov="">${cnPairs.length ? '★ 恢复后台默认展示' : '× 收起临时省份'}</button></div>`
+      : '';
     const provPop = km.openMenu === 'prov'
-      ? `<div class="ov-prov-pop km-prov-pop" role="dialog" aria-label="选择监控省份">${ctx.provGroups.map(([g, list]) => `<div class="ov-pg-title">${esc(g)}</div><div class="ov-pg-grid">${list.map(p => `<button type="button" class="ov-pg-btn${p === site ? ' on' : ''}" data-km-pick-prov="${esc(p)}">${esc(p)}</button>`).join('')}</div>`).join('')}</div>`
+      ? `<div class="ov-prov-pop km-prov-pop" role="dialog" aria-label="选择监控省份">${resetTop}${ctx.provGroups.map(([g, list]) => `<div class="ov-pg-title">${esc(g)}</div><div class="ov-pg-grid">${list.map(p => `<button type="button" class="ov-pg-btn${p === tempSite || (!tempSite && cnProvs.length === 1 && p === site) ? ' on' : ''}" data-km-pick-prov="${esc(p)}">${esc(p)}</button>`).join('')}</div>`).join('')}</div>`
       : '';
 
     const sortKeys = ['default', 'cpu', 'mem', 'disk', 'load', 'bw', 'traffic', 'rtt', 'loss', 'price', 'name'];
@@ -641,7 +678,7 @@
         <div class="km-actions">
           ${customBtn}
           <div class="km-dd-wrap">
-            <button type="button" class="km-ctl-btn${km.openMenu === 'prov' ? ' is-open' : ''}" data-km-menu="prov" aria-expanded="${km.openMenu === 'prov'}" title="切换国内三网观测省份"><span>📍 ${esc(site)}</span><span aria-hidden="true">▾</span></button>
+            <button type="button" class="km-ctl-btn${km.openMenu === 'prov' ? ' is-open' : ''}" data-km-menu="prov" aria-expanded="${km.openMenu === 'prov'}" title="切换国内三网观测省份"><span>📍 ${esc(provBtnLabel)}</span><span aria-hidden="true">▾</span></button>
             ${provPop}
           </div>
           <div class="km-fam-seg" role="group" aria-label="延迟地址族">
@@ -700,6 +737,10 @@
 
   /* 3-line latency & packet-loss pulse rows for Detail (Fig 4) & Standard (Fig 5) cards. */
   function renderTriPulseRows(n, ctx) {
+    const lines = resolveNodeLines(n, ctx);
+    if (!lines.length) {
+      return `<div class="km-pulse-stack is-empty" data-km-slot="pulses"></div>`;
+    }
     if (isNoIpv6Mode(n, ctx)) {
       return `<div class="km-pulse-stack is-nov6" data-km-slot="pulses">
         <div class="km-nov6-box" title="该机器无可用公网 IPv6 出口，国内三网仅支持 IPv4 观测">
@@ -708,7 +749,6 @@
         </div>
       </div>`;
     }
-    const lines = resolveNodeLines(n, ctx);
     return `<div class="km-pulse-stack" data-km-slot="pulses">${lines.map(l => {
       const msTxt = l.ms !== null ? `${formatMsShort(l.ms)}` : '—';
       const msUnit = l.ms !== null ? '<small>ms</small>' : '';
@@ -990,7 +1030,7 @@
     const nodes = ctx.state.nodes || [];
     const regions = buildRegions(nodes, ctx);
     const rows = filterAndSortNodes(nodes, ctx);
-    ensureRegionPulses(ctx.state.site || '四川', ctx.state.family || 'IPv4', onAsyncPulses);
+    ensureActivePulses(ctx, onAsyncPulses);
     return `<div class="km-page" id="km-monitor-root">
       ${renderTopSummary(nodes, ctx)}
       ${renderToolbar(nodes, regions, ctx)}
@@ -1018,7 +1058,7 @@
   function patchLive(ctx, onAsyncPulses) {
     const root = document.getElementById('km-monitor-root');
     if (!root) return false;
-    ensureRegionPulses(ctx.state.site || '四川', ctx.state.family || 'IPv4', onAsyncPulses);
+    ensureActivePulses(ctx, onAsyncPulses);
 
     // 1. Patch top summary cards in place
     const topCur = document.getElementById('km-top-summary');
@@ -1118,17 +1158,18 @@
       return true;
     }
     if (btn.hasAttribute('data-km-pick-prov')) {
-      const p = btn.dataset.kmPickProv;
+      const p = btn.dataset.kmPickProv || '';
       km.openMenu = '';
       callbacks.setProvince(p);
-      ensureRegionPulses(p, ctx.state.family, () => patchLive(ctx));
+      if (p) ensureRegionPulses(p, ctx.state.family, () => patchLive(ctx));
+      else ensureActivePulses(ctx, () => patchLive(ctx));
       return true;
     }
     if (btn.hasAttribute('data-km-family')) {
       const f = btn.dataset.kmFamily;
       if (f === 'IPv4' || f === 'IPv6') {
         callbacks.setFamily(f);
-        ensureRegionPulses(ctx.state.site, f, () => patchLive(ctx));
+        ensureActivePulses(ctx, () => patchLive(ctx));
       }
       return true;
     }

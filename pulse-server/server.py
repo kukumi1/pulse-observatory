@@ -228,6 +228,65 @@ from threading import BoundedSemaphore, Event, Lock, RLock, Thread, stack_size a
 ROOT = Path(__file__).resolve().parent
 TOKEN_RE = re.compile(r'[A-Za-z0-9_-]{43}\Z')
 ADMIN_USER_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{2,31}\Z')
+
+CN_DISPLAY_SETTING_KEY = 'cn_latency_display'
+CN_DISPLAY_CARRIERS: tuple[str, ...] = ('电信', '联通', '移动')
+ALL_CN_DISPLAY_ITEMS: tuple[str, ...] = tuple(
+    f'{prov}{car}' for prov in CN_PROVINCES for car in CN_DISPLAY_CARRIERS
+)
+CN_DISPLAY_ORDER: dict[str, int] = {name: idx for idx, name in enumerate(ALL_CN_DISPLAY_ITEMS)}
+
+
+def load_cn_latency_display(c: sqlite3.Connection) -> dict[str, object]:
+    """Load global CN 3-carrier display selection (default empty = display none unless checked)."""
+    row = c.execute(
+        'SELECT value FROM app_settings WHERE key=?',
+        (CN_DISPLAY_SETTING_KEY,),
+    ).fetchone()
+    if not row:
+        return {'items': []}
+    try:
+        raw = json.loads(row['value'])
+    except (ValueError, TypeError):
+        return {'items': []}
+    if not isinstance(raw, dict) or not isinstance(raw.get('items'), list):
+        return {'items': []}
+    seen: set[str] = set()
+    items: list[str] = []
+    for x in raw['items']:
+        if isinstance(x, str) and x in CN_DISPLAY_ORDER and x not in seen:
+            seen.add(x)
+            items.append(x)
+    items.sort(key=lambda n: CN_DISPLAY_ORDER[n])
+    return {'items': items}
+
+
+def validate_cn_latency_display(body: object) -> dict[str, object]:
+    """Validate admin-submitted global CN 3-carrier display selection."""
+    if not isinstance(body, dict):
+        raise ValueError('全国三网展示配置格式错误')
+    raw_items = body.get('items')
+    if not isinstance(raw_items, list) or len(raw_items) > len(ALL_CN_DISPLAY_ITEMS):
+        raise ValueError(f'全国三网展示项须为数组（最多 {len(ALL_CN_DISPLAY_ITEMS)} 项）')
+    seen: set[str] = set()
+    items: list[str] = []
+    for x in raw_items:
+        if not isinstance(x, str) or x not in CN_DISPLAY_ORDER:
+            raise ValueError(f'不支持的国内三网展示项：{x}')
+        if x not in seen:
+            seen.add(x)
+            items.append(x)
+    items.sort(key=lambda n: CN_DISPLAY_ORDER[n])
+    return {'items': items}
+
+
+def save_cn_latency_display(c: sqlite3.Connection, cfg: dict[str, object]) -> None:
+    """Persist global CN 3-carrier display selection into app_settings."""
+    c.execute(
+        'INSERT INTO app_settings(key,value) VALUES(?,?) '
+        'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+        (CN_DISPLAY_SETTING_KEY, json.dumps(cfg, ensure_ascii=False, separators=(',', ':'))),
+    )
 PW_UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ'
 PW_LOWER = 'abcdefghijkmnopqrstuvwxyz'
 PW_DIGITS = '23456789'
@@ -1147,6 +1206,12 @@ class PulseServer(ThreadingHTTPServer):
             if auto_seed_cn and c.execute("SELECT count(*) FROM observation_targets WHERE category='intl'").fetchone()[0] == 0:
                 sync_intl_targets(c, builtin_intl_targets())
                 audit(c, 'target_sync_intl')
+            if auto_seed_cn and not c.execute("SELECT 1 FROM app_settings WHERE key='migrated_auto_builtin_targets_v1'").fetchone():
+                c.execute("UPDATE observation_targets SET enabled=1 WHERE category IN ('cn','intl') AND enabled=0")
+                c.execute(
+                    "INSERT INTO app_settings(key,value) VALUES('migrated_auto_builtin_targets_v1','1') "
+                    'ON CONFLICT(key) DO UPDATE SET value=excluded.value'
+                )
             for kind_key, sql_q in (
                 ('speedtest', 'SELECT node_id, MAX(round_at) FROM speed_samples GROUP BY node_id'),
                 ('ipquality', "SELECT node_id, MAX(collected_at) FROM node_reports WHERE kind='ipquality' GROUP BY node_id"),
@@ -1593,14 +1658,15 @@ class PulseServer(ThreadingHTTPServer):
             bgp_on = bool(node_tests_cfg['bgp'])
             route_on = bool(node_tests_cfg['route'])
             block_on = bool(node_tests_cfg['block'])
+            speed_targets = speed_targets_payload(scfg['targets']) if speed_on else []
             speed_cfg={
-                'enabled': is_https and scfg['enabled'] and speed_on,
+                'enabled': is_https and scfg['enabled'] and speed_on and bool(speed_targets),
                 'interval': scfg['interval'],
                 'duration': SPEED_DURATION,
                 'trigger_at': trigger_at if speed_on else 0,
                 'last_run_at': node_last_runs['speedtest'],
                 'stagger_sec': stagger_sec,
-                'targets': speed_targets_payload(scfg['targets']) if speed_on else [],
+                'targets': speed_targets,
             }
             ipq_keys={k:v for k,v in (icfg.get('keys') or {}).items() if v} if (is_https and ipq_on) else {}
             ipq_cfg={
@@ -1721,6 +1787,7 @@ class PulseServer(ThreadingHTTPServer):
         admin = channel == 'admin'
         with self.connection() as c:
             rows, _, traffic, quotas, latencies = self._node_snapshot(c, admin=admin)
+            cn_disp = None if admin else load_cn_latency_display(c)['items']
         now = int(time.time())
         today = datetime.datetime.fromtimestamp(now, BEIJING_TZ).date()
         items = []
@@ -1762,6 +1829,8 @@ class PulseServer(ThreadingHTTPServer):
         payload = {'now': now, 'nodes': items}
         if admin:
             payload['latest_agent_version'] = self.latest_agent_version
+        else:
+            payload['cn_display'] = cn_disp
         return payload
 
     def start_warmup(self) -> None:
@@ -4580,8 +4649,9 @@ class Handler(BaseHTTPRequestHandler):
                 net_summaries=self.server.get_network_summaries(c,pub_ids) if rows else {}
                 block_summaries=query_block_summaries(c,pub_ids,public=True) if rows else {}
                 site_cfg=load_site_branding(c)
+                cn_disp=load_cn_latency_display(c)['items']
             today_bj=datetime.datetime.fromtimestamp(now_epoch, datetime.timezone(datetime.timedelta(hours=8))).date()
-            payload={'nodes':[node_json(r,report_summary=summaries.get(r['id']),network_summary=net_summaries.get(r['id']),traffic_summary=traffic_summaries.get(r['id']),block_summary=block_summaries.get(r['id']),traffic_quota=public_traffic_quota(quotas_raw.get(r['id']),today_bj)) for r in rows],'node_sort':sort_cfg,'site':site_cfg}
+            payload={'nodes':[node_json(r,report_summary=summaries.get(r['id']),network_summary=net_summaries.get(r['id']),traffic_summary=traffic_summaries.get(r['id']),block_summary=block_summaries.get(r['id']),traffic_quota=public_traffic_quota(quotas_raw.get(r['id']),today_bj)) for r in rows],'node_sort':sort_cfg,'site':site_cfg,'cn_display':cn_disp}
             raw_bytes=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode('utf-8')
             gz_bytes=gzip.compress(raw_bytes,compresslevel=5) if len(raw_bytes)>1400 else None
             etag=_weak_etag(raw_bytes)
@@ -5492,7 +5562,9 @@ class Handler(BaseHTTPRequestHandler):
                         c.execute('BEGIN IMMEDIATE')
                         save_speed_config(c,cfg)
                         audit(c,'speed_config_save')
-                        if target_nids is not None:
+                        if not cfg['targets']:
+                            node_ids=[]
+                        elif target_nids is not None:
                             node_ids=resolve_connected_node_ids(c, target_nids)
                         elif trigger_all:
                             node_ids=[r['id'] for r in c.execute('SELECT id FROM nodes WHERE agent_hash IS NOT NULL')]
@@ -5504,6 +5576,28 @@ class Handler(BaseHTTPRequestHandler):
                                 bump_node_trigger(self.server.speed_triggers, nid, now)
                     self.server.settings_changed()
                     return self.reply(200,{'ok':True,'config':cfg,'triggered':len(node_ids)})
+            if path=='/api/admin/latency/cn-display':
+                if method=='GET':
+                    with self.server.connection() as c:
+                        cfg=load_cn_latency_display(c)
+                    return self.reply(200,{
+                        'items': cfg['items'],
+                        'provinces': list(CN_PROVINCES),
+                        'carriers': list(CN_DISPLAY_CARRIERS),
+                    })
+                if method=='POST':
+                    body=self.body()
+                    try: cfg=validate_cn_latency_display(body)
+                    except ValueError as e: raise Problem(400,str(e)) from None
+                    with self.server.connection() as c:
+                        c.execute('BEGIN IMMEDIATE')
+                        save_cn_latency_display(c,cfg)
+                        audit(c,'cn_latency_display_save')
+                    with self.server.live_lock:
+                        self.server.public_nodes_cache = None
+                        self.server.public_live_cache = None
+                    self.server.settings_changed()
+                    return self.reply(200,{'ok':True,'items':cfg['items']})
             if path=='/api/admin/targets':
                 if method=='GET':
                     with self.server.connection() as c:

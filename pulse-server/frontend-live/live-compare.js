@@ -254,21 +254,22 @@ function carriers(ns){
 function selectScope(ns){
  if(!carriers(ns).includes(ui.carrier))ui.carrier='电信';
  if(ui.manualScope)return;
- const provinces=[...new Set([state.site,...ns.flatMap(n=>Object.keys(n.network_summary?.cn||{}))])];
+ const prefProvs=[...(state.cnDisplayProvinces||[]),...(state.site?[state.site]:[])];
+ const provinces=[...new Set([...prefProvs,...ns.flatMap(n=>Object.keys(n.network_summary?.cn||{}))])].filter(Boolean);
  const available=(prov,car)=>ns.some(n=>{
   const s=n.network_summary?.cn?.[prov]?.[car]?.[ui.family]?.all;
   return s?.samples>0||Number.isFinite(s?.median_ms)||Number.isFinite(s?.last_ms);
  });
  const list=carriers(ns);
- ui.prov=provinces.find(p=>list.some(c=>available(p,c)))||state.site;
+ ui.prov=provinces.find(p=>list.some(c=>available(p,c)))||prefProvs[0]||provinces[0]||'';
  ui.carrier=list.find(c=>available(ui.prov,c))||'电信';
 }
 function scopeBar(ns){
- const quick=ctx.HOME_PROV_GROUPS[0][1],extra=!quick.includes(ui.prov);
+ const quick=(state.cnDisplayProvinces||[]).slice(0,4),extra=!quick.includes(ui.prov);
  return `<div class="cmp-scope-bar">
   <div class="cmp-scope-group"><b>测试点</b><div class="seg tight cmp-seg" role="group" aria-label="测试点">
    ${quick.map(p=>option('prov',p,p,p===ui.prov)).join('')}
-   <div class="cmp-prov-wrap"><button type="button" data-cmp-prov-toggle aria-expanded="false" aria-haspopup="dialog" class="${extra?'on':''}">${extra?esc(ui.prov):'更多省份'} ▾</button></div>
+   <div class="cmp-prov-wrap"><button type="button" data-cmp-prov-toggle aria-expanded="false" aria-haspopup="dialog" class="${extra&&ui.prov?'on':''}">${extra?(ui.prov?esc(ui.prov):'选择省份'):'更多省份'} ▾</button></div>
   </div></div>
   <div class="cmp-scope-group"><b>运营商</b>${segment('carrier','运营商',Object.fromEntries(carriers(ns).map(c=>[c,c])))}</div>
  </div>`;
@@ -284,7 +285,7 @@ function provinceOpen(open){
   btn.closest('.cmp-scope-bar').classList.remove('pop-span-anchor');
   return;
  }
- const groups=ctx.HOME_PROV_GROUPS.slice(1).map(([name,provs])=>`<div class="ov-pg-title">${esc(name)}</div>
+ const groups=ctx.HOME_PROV_GROUPS.map(([name,provs])=>`<div class="ov-pg-title">${esc(name)}</div>
   <div class="ov-pg-grid">${provs.map(p=>`<button type="button" class="ov-pg-btn ${p===ui.prov?'on':''}" data-cmp-pick-prov="${esc(p)}">${esc(p)}</button>`).join('')}</div>`);
  wrap.insertAdjacentHTML('beforeend',`<div class="ov-prov-pop cmp-prov-pop" role="dialog" aria-label="选择省份">${groups.join('')}</div>`);
  ctx.clampOpenPopups();
@@ -847,7 +848,7 @@ function matrix(ns) {
   function domestic() {
     section('国内主要地区延迟');
     const cn = ns.map(n => n.network_summary?.cn || {});
-    const regions = new Set([prov, '四川', '广东', '上海', '北京', '江苏', '浙江', '湖北', '福建', ...cn.flatMap(Object.keys)]);
+    const regions = new Set([...(prov ? [prov] : []), ...(state.cnDisplayProvinces || []), ...cn.flatMap(Object.keys)]);
     let count = 0;
     for (const region of regions) {
       const statsFor = car => cn.map(node => node[region]?.[car]?.[family]?.all);
