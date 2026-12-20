@@ -955,20 +955,17 @@ def build_network_summaries(conn, published_ids: list[int], now: int | None = No
         custom_bindings[nid_b].append(tid_b)
         custom_bound_pairs.add((nid_b, tid_b))
 
-    per_node_cn_regions: dict[int, set[str]] = {}
+    pulse_regions = set(INLINE_PULSE_REGIONS)
     try:
-        for nr in conn.execute(
-            f'SELECT id, tests_config_json FROM nodes WHERE id IN ({placeholders}) AND tests_config_json IS NOT NULL',
-            (*published_ids,),
-        ).fetchall():
-            try:
-                tcfg = json.loads(nr['tests_config_json'])
-            except (ValueError, TypeError):
-                tcfg = None
-            if isinstance(tcfg, dict) and isinstance(tcfg.get('cn_provinces'), list):
-                regs = {str(p).strip() for p in tcfg['cn_provinces'] if isinstance(p, str) and p.strip()}
-                if regs:
-                    per_node_cn_regions[int(nr['id'])] = regs
+        cn_row = conn.execute("SELECT value FROM app_settings WHERE key='cn_latency_display'").fetchone()
+        if cn_row and cn_row[0]:
+            cn_raw = json.loads(cn_row[0])
+            if isinstance(cn_raw, dict) and isinstance(cn_raw.get('items'), list):
+                cfg_items = {str(x) for x in cn_raw['items'] if isinstance(x, str) and x}
+                if cfg_items:
+                    for _tid, meta in targets.items():
+                        if meta[0] == 'cn' and f'{meta[1]}{meta[2]}' in cfg_items and meta[1]:
+                            pulse_regions.add(str(meta[1]))
     except Exception:
         pass
 
@@ -977,8 +974,8 @@ def build_network_summaries(conn, published_ids: list[int], now: int | None = No
         published_ids,
         targets=targets,
         custom_bound_pairs=custom_bound_pairs,
-        regions=INLINE_PULSE_REGIONS,
-        per_node_cn_regions=per_node_cn_regions,
+        regions=pulse_regions,
+        per_node_cn_regions=None,
         include_custom=True,
         limit=PULSE_LIMIT,
         now=now,

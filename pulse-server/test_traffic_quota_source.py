@@ -220,9 +220,10 @@ class TrafficQuotaAndTestControlTests(unittest.TestCase):
                             'rules': {'node_offline': True, 'expiry': True, 'block': True, 'route': True, 'traffic': True},
                         })
 
-                        # 1. Create enrollment preset with 10 GB 'out' (outbound-only) quota & NAT test mode (only latency_custom)
+                        # 1. Create enrollment preset with 10 GB 'out' (outbound-only) quota & all 5 per-node heavy probes disabled
+                        self.assertEqual(traffic_ledger.TEST_KEYS, ('route', 'ipquality', 'bgp', 'block', 'benchmark'))
                         limit_10g = 10 * (1024**3)
-                        nat_tests = {k: (k == 'latency_custom') for k in traffic_ledger.TEST_KEYS}
+                        nat_tests = {k: False for k in traffic_ledger.TEST_KEYS}
                         enr = req('/api/admin/enrollments', {
                             'name': 'NAT-SG-Tiny',
                             'provider': 'Legend',
@@ -413,32 +414,67 @@ class TrafficQuotaAndTestControlTests(unittest.TestCase):
 
                     req('/api/admin/session', {'username': 'admin', 'password': 'AdminPass123456!'})
 
-                    # Reject 5s interval when cn_scope is 'all' (anti-flood guardrail)
-                    bad_cfg = {
-                        **{k: True for k in traffic_ledger.TEST_KEYS},
-                        'cn_scope': 'all',
-                        'cn_provinces': [],
-                        'cn_interval': 5,
-                    }
-                    with self.assertRaises(ValueError):
-                        traffic_ledger.validate_tests_config(bad_cfg)
-
-                    # Enroll node configured for Sichuan-only 5s high-frequency CN monitoring
-                    fast_tests = {
-                        **{k: (k in ('latency_cn', 'latency_custom', 'block')) for k in traffic_ledger.TEST_KEYS},
+                    # Legacy latency/speed keys in tests_config must be silently ignored for backward compatibility
+                    cleaned_legacy = traffic_ledger.validate_tests_config({
+                        'route': True,
+                        'block': False,
+                        'latency_cn': False,
                         'cn_scope': 'provinces',
                         'cn_provinces': ['四川'],
                         'cn_interval': 5,
-                    }
-                    enr = req('/api/admin/enrollments', {
-                        'name': 'Fast-SC-Node',
-                        'auto_publish': True,
-                        'tests_config': fast_tests,
                     })
+                    self.assertEqual(set(cleaned_legacy.keys()), set(traffic_ledger.TEST_KEYS))
+                    self.assertFalse(cleaned_legacy['block'])
+
+                    # Enroll two nodes: by default BOTH must have ZERO latency targets (no CN, no Intl, no Custom)
+                    enr = req('/api/admin/enrollments', {'name': 'Fast-SC-Node', 'auto_publish': True})
                     enrolled = req('/api/agent/enroll', {'token': enr['token']})
                     nid, agent_tok = enrolled['id'], enrolled['token']
 
-                    # Create a 5-second custom latency task as well
+                    enr2 = req('/api/admin/enrollments', {'name': 'Idle-Node', 'auto_publish': True})
+                    enrolled2 = req('/api/agent/enroll', {'token': enr2['token']})
+                    nid2, agent_tok2 = enrolled2['id'], enrolled2['token']
+
+                    hb0 = req('/api/agent/heartbeat', {
+                        'hostname': 'fast-sc',
+                        'os': 'Debian 13',
+                        'agent_version': '2.10.0',
+                        'uptime_seconds': 50,
+                        'ipv6_configured': False,
+                    }, bearer=agent_tok)
+                    self.assertEqual(hb0['targets'], [])
+                    self.assertFalse(hb0['speed_config']['enabled'])
+                    # Route runner remains decoupled via route_config.trace_targets even when targets == []
+                    self.assertTrue(hb0['route_config']['enabled'])
+                    self.assertEqual(len(hb0['route_config']['trace_targets']), 93)
+
+                    pub0 = req('/api/nodes')
+                    self.assertEqual(pub0['cn_display'], [])
+                    self.assertFalse(pub0['intl_enabled'])
+                    self.assertTrue(all(not n['cn_enabled'] for n in pub0['nodes']))
+
+                    # Reject >8 provinces when interval_sec < 60 (anti-flood guardrail)
+                    nine_provs = [f'{p}电信' for p in traffic_ledger.CN_PROVINCES[:9]]
+                    with self.assertRaises(urllib.error.HTTPError) as ctx400:
+                        req('/api/admin/latency/cn-display', {
+                            'items': nine_provs,
+                            'node_ids': [nid],
+                            'interval_sec': 5,
+                        })
+                    self.assertEqual(ctx400.exception.code, 400)
+                    ctx400.exception.close()
+
+                    # Enable dual-track CN latency ONLY on nid: Sichuan 3-carrier @ 5s high-freq + remaining 90 national targets @ 60s silent fallback
+                    cn_saved = req('/api/admin/latency/cn-display', {
+                        'items': ['四川电信', '四川联通', '四川移动'],
+                        'node_ids': [nid],
+                        'interval_sec': 5,
+                    })
+                    self.assertEqual(cn_saved['items'], ['四川电信', '四川联通', '四川移动'])
+                    self.assertEqual(cn_saved['node_ids'], [nid])
+                    self.assertEqual(cn_saved['interval_sec'], 5)
+
+                    # Create a 5-second custom latency task bound to nid
                     ct = req('/api/admin/targets', {
                         'name': '成都移动5s',
                         'category': 'custom',
@@ -450,7 +486,7 @@ class TrafficQuotaAndTestControlTests(unittest.TestCase):
                     })
                     ct_id = ct['id']
 
-                    # Heartbeat must ONLY deliver Sichuan CN targets (3 carriers) stamped with interval_sec=5 + custom 5s target
+                    # Heartbeat on nid delivers ALL 93 CN targets: Sichuan (3) @ 5s + other 30 provinces (90) @ 60s + 1 custom @ 5s, 0 intl
                     hb = req('/api/agent/heartbeat', {
                         'hostname': 'fast-sc',
                         'os': 'Debian 13',
@@ -459,21 +495,55 @@ class TrafficQuotaAndTestControlTests(unittest.TestCase):
                         'ipv6_configured': False,
                     }, bearer=agent_tok)
                     cn_targets = [x for x in hb['targets'] if x['category'] == 'cn']
-                    self.assertEqual(len(cn_targets), 3)
-                    self.assertEqual({x['region'] for x in cn_targets}, {'四川'})
-                    self.assertTrue(all(x['interval_sec'] == 5 for x in cn_targets))
+                    self.assertEqual(len(cn_targets), 93)
+                    sc_targets = [x for x in cn_targets if x['region'] == '四川']
+                    other_cn_targets = [x for x in cn_targets if x['region'] != '四川']
+                    self.assertEqual(len(sc_targets), 3)
+                    self.assertEqual(len(other_cn_targets), 90)
+                    self.assertTrue(all(x['interval_sec'] == 5 for x in sc_targets))
+                    self.assertTrue(all(int(x.get('interval_sec') or 60) == 60 for x in other_cn_targets))
+                    self.assertEqual([x for x in hb['targets'] if x['category'] == 'intl'], [])
+                    # Since targets now include CN trace_enabled targets, route_config omits redundant trace_targets
+                    self.assertNotIn('trace_targets', hb['route_config'])
                     ct_targets = [x for x in hb['targets'] if x['category'] == 'custom']
                     self.assertEqual(len(ct_targets), 1)
                     self.assertEqual(ct_targets[0]['interval_sec'], 5)
 
-                    # Report 3 samples 5 seconds apart within the same minute -> must store 3 distinct 5s buckets!
-                    sc_ct_tid = next(x['id'] for x in cn_targets if x['carrier'] == '电信')
+                    # Unchecked nid2 must still receive ZERO observation targets
+                    hb_idle = req('/api/agent/heartbeat', {
+                        'hostname': 'idle-node',
+                        'os': 'Debian 13',
+                        'agent_version': '2.10.0',
+                        'uptime_seconds': 60,
+                        'ipv6_configured': False,
+                    }, bearer=agent_tok2)
+                    self.assertEqual(hb_idle['targets'], [])
+
+                    # Toggle international latency ON -> both nodes receive 61 intl targets; toggle OFF -> 0 intl targets
+                    intl_on = req('/api/admin/latency/intl-config', {'enabled': True})
+                    self.assertTrue(intl_on['enabled'])
+                    hb_intl = req('/api/agent/heartbeat', {
+                        'hostname': 'idle-node',
+                        'os': 'Debian 13',
+                        'agent_version': '2.10.0',
+                        'uptime_seconds': 62,
+                        'ipv6_configured': False,
+                    }, bearer=agent_tok2)
+                    self.assertEqual(len([x for x in hb_intl['targets'] if x['category'] == 'intl']), 61)
+                    self.assertTrue(req('/api/nodes')['intl_enabled'])
+                    req('/api/admin/latency/intl-config', {'enabled': False})
+                    self.assertFalse(req('/api/nodes')['intl_enabled'])
+
+                    # Report 3 samples 5s apart within the same minute for Sichuan (5s buckets) AND Guangdong (60s silent bucket)
+                    sc_ct_tid = next(x['id'] for x in sc_targets if x['carrier'] == '电信')
+                    gd_ct_tid = next(x['id'] for x in other_cn_targets if x['region'] == '广东' and x['carrier'] == '电信')
                     now_base = (int(time.time()) // 60) * 60 + 5
                     for idx, rtt in enumerate((151.2, 148.6, 145.4)):
                         at_ts = now_base + idx * 5
                         req('/api/agent/observations', {
                             'latencies': [
                                 {'target_id': sc_ct_tid, 'family': 'ipv4', 'status': 'ok', 'rtt_ms': rtt, 'measured_at': at_ts, 'sent': 3, 'lost': 0},
+                                {'target_id': gd_ct_tid, 'family': 'ipv4', 'status': 'ok', 'rtt_ms': 36.5 + idx, 'measured_at': at_ts, 'sent': 3, 'lost': 0},
                                 {'target_id': ct_id, 'family': 'ipv4', 'status': 'ok', 'rtt_ms': rtt - 10.0, 'measured_at': at_ts, 'sent': 3, 'lost': 0},
                             ],
                             'traces': [],
@@ -485,21 +555,35 @@ class TrafficQuotaAndTestControlTests(unittest.TestCase):
                     self.assertNotIn('1.1.1.1', live_raw)
                     self.assertNotIn('zstaticcdn', live_raw)
                     live_node = next(x for x in live_resp['nodes'] if x['id'] == nid)
+                    self.assertTrue(live_node['cn_enabled'])
+                    self.assertEqual(live_node['cn_probe_interval'], 5)
                     self.assertAlmostEqual(live_node['live_latency']['cn']['四川']['电信']['ipv4']['last_ms'], 145.4)
                     self.assertAlmostEqual(live_node['live_latency']['custom'][str(ct_id)]['last_ms'], 135.4)
 
-                    # /api/nodes exposes cn_probe_interval=5 and latest last_ms on network_summary.cn
-                    pub_node = next(x for x in req('/api/nodes')['nodes'] if x['id'] == nid)
+                    # /api/nodes exposes cn_enabled=True, cn_probe_interval=5 on nid, and cn_enabled=False on nid2
+                    pub_nodes = req('/api/nodes')['nodes']
+                    pub_node = next(x for x in pub_nodes if x['id'] == nid)
+                    pub_idle = next(x for x in pub_nodes if x['id'] == nid2)
+                    self.assertTrue(pub_node['cn_enabled'])
                     self.assertEqual(pub_node['cn_probe_interval'], 5)
+                    self.assertFalse(pub_idle['cn_enabled'])
+                    self.assertNotIn('cn_probe_interval', pub_idle)
                     self.assertAlmostEqual(pub_node['network_summary']['cn']['四川']['电信']['ipv4']['all']['last_ms'], 145.4)
+                    # Unchecked Guangdong province ALSO has real silent-fallback data ready for temporary switching!
+                    self.assertAlmostEqual(pub_node['network_summary']['cn']['广东']['电信']['ipv4']['all']['last_ms'], 38.5)
 
-                    # /api/nodes/<id>/latency?range=1h&scope=cn returns all 3 separate 5-second data points
+                    # /api/nodes/<id>/latency?range=1h&scope=cn keeps 3 distinct 5s points for Sichuan and 1 coalesced 60s bucket for Guangdong
                     lat_detail = req(f'/api/nodes/{nid}/latency?range=1h&family=ipv4&scope=cn')
                     sc_ct_series = next(
                         s for s in lat_detail['cn_targets']
                         if s['region'] == '四川' and s['carrier'] == '电信'
                     )
+                    gd_ct_series = next(
+                        s for s in lat_detail['cn_targets']
+                        if s['region'] == '广东' and s['carrier'] == '电信'
+                    )
                     self.assertEqual(len(sc_ct_series['points']), 3)
+                    self.assertEqual(len(gd_ct_series['points']), 1)
 
                     # Verify remote OTA Agent upgrade trigger endpoint & heartbeat delivery + auto-clear
                     upg_res = req('/api/admin/nodes/upgrade-agent', {'node_ids': [nid]})
@@ -662,7 +746,8 @@ class TrafficQuotaAndTestControlTests(unittest.TestCase):
                     adm_n2 = next(x for x in req('/api/admin/nodes')['nodes'] if x['id'] == nid)
                     self.assertEqual(adm_n2['traffic_quota']['used_bytes'], target_61_01)
 
-                    # 4. Calibrate upward to 500 GB -> triggers pause; then calibrate downward to 12.5 GB -> resumes!
+                    # 4. Enable a latency task, calibrate upward to 500 GB -> triggers pause; then calibrate downward to 12.5 GB -> resumes!
+                    req('/api/admin/latency/intl-config', {'enabled': True})
                     req(f'/api/admin/nodes/{nid}/edit', {
                         'name': 'JP-Pro-Node-Renamed',
                         'provider': 'ExampleCloud',

@@ -1214,8 +1214,17 @@ function renderMatrixDropdown(mode,regions,cnList){
   return `<div class="mtx-pop ${mode==='pin'?'is-pin':''}" role="dialog" aria-label="${mode==='base'?'选择基准省份':'添加跨省对比'}">${resetTop}<div class="mtx-head"><span></span><span>电信</span><span>联通</span><span>移动</span></div><div class="mtx-body">${sections}</div></div>`;
 }
 
+function isNodeCnEnabled(node){
+  if(!node)return obs.cnDisplayPairs.length>0;
+  if('cn_enabled' in node)return Boolean(node.cn_enabled)&&obs.cnDisplayPairs.length>0;
+  return obs.cnDisplayPairs.length>0;
+}
+
 function resolveLatencyMode(hasCustom,node=null){
+  const cnEnabled=isNodeCnEnabled(node);
+  if(!hasCustom&&!cnEnabled)return 'none';
   if(!hasCustom)return 'cn';
+  if(!cnEnabled)return 'custom';
   if(obs.latSource==='cn')return 'cn';
   if(obs.latSource==='custom')return 'custom';
   const pinnedCustom=Boolean(node&&node.overview_latency?.mode==='custom');
@@ -1223,10 +1232,12 @@ function resolveLatencyMode(hasCustom,node=null){
   return 'cn';
 }
 
-function renderCustomLatencyBox(nodeId,customCount){
+function renderCustomLatencyBox(nodeId,customCount,cnEnabled=false){
   const key=latKey(nodeId,obs.latRange,'ipv4','custom');
   const entry=obs.latencyCache.get(key);
-  const srcTabs=`<div class="seg tight mon-src-seg" role="tablist" aria-label="延迟数据视角"><button type="button" role="tab" aria-selected="true" data-obs-lat-source="custom" class="on">自定义任务${customCount?` (${customCount})`:''}</button><button type="button" role="tab" aria-selected="false" data-obs-lat-source="cn">国内三网</button></div>`;
+  const srcTabs=cnEnabled
+    ?`<div class="seg tight mon-src-seg" role="tablist" aria-label="延迟数据视角"><button type="button" role="tab" aria-selected="true" data-obs-lat-source="custom" class="on">自定义任务${customCount?` (${customCount})`:''}</button><button type="button" role="tab" aria-selected="false" data-obs-lat-source="cn">国内三网</button></div>`
+    :'';
   const rangeBar=`<div class="mon-range-tabs" role="tablist" aria-label="监测时间窗口">${LAT_RANGE_TABS.map(([k,l])=>`<button type="button" role="tab" aria-selected="${obs.latRange===k}" data-obs-lat-range="${k}" class="${obs.latRange===k?'on':''}">${l}</button>`).join('')}</div>`;
   if(!entry||(entry.loading&&!entry.data))return `<section class="card live-card mon-card"><div class="mon-head"><div class="mon-head-l"><h3>持续监测</h3>${srcTabs}</div><div class="mon-top-ctl"><span class="mon-proto-pill">TCP / ICMP</span></div></div>${rangeBar}<p class="muted">正在读取自定义延迟任务数据…</p></section>`;
   if(entry.error)return `<section class="card live-card mon-card"><div class="mon-head"><div class="mon-head-l"><h3>持续监测</h3>${srcTabs}</div></div>${rangeBar}<p class="live-error">${esc(entry.error)}</p></section>`;
@@ -1301,8 +1312,13 @@ function renderCustomLatencyBox(nodeId,customCount){
 
 function renderCnLatencyBox(nodeId,hasCustom=false,customCount=0,lacksIpv6=false,node=null){
   if(obs.latRange==='6h')obs.latRange='4h';
-  if(resolveLatencyMode(hasCustom,node)==='custom'){
-    return renderCustomLatencyBox(nodeId,customCount);
+  const cnEnabled=isNodeCnEnabled(node);
+  const mode=resolveLatencyMode(hasCustom,node);
+  if(mode==='none'){
+    return `<section class="card live-card mon-card"><div class="mon-head"><div class="mon-head-l"><h3>持续监测</h3></div></div><div class="live-unavailable"><span>⌁</span><h3>未配置延迟检测任务</h3><p>该机器当前未启用自定义延迟任务或全国三网延迟检测，可在管理后台「延迟任务」页面按需勾选开启。</p></div></section>`;
+  }
+  if(mode==='custom'){
+    return renderCustomLatencyBox(nodeId,customCount,cnEnabled);
   }
   const key=latKey(nodeId,obs.latRange,obs.latFamily,'cn');
   const entry=obs.latencyCache.get(key);
@@ -2282,33 +2298,48 @@ function sparklineSvg(points,opts={}){
 
 function resolveOverviewView(node){
   const customList=Array.isArray(node?.network_summary?.custom)?node.network_summary.custom:[];
+  const cnEnabled=isNodeCnEnabled(node);
+  if(!customList.length&&!cnEnabled){
+    return {mode:'none',hasCustom:false,cnEnabled:false,customList:[],picked:[],activeTargetId:null,isAll:false};
+  }
   if(!customList.length){
-    return {mode:'cn',hasCustom:false,customList:[],picked:[],activeTargetId:null,isAll:false};
+    return {mode:'cn',hasCustom:false,cnEnabled:true,customList:[],picked:[],activeTargetId:null,isAll:false};
   }
   const byId=new Map(customList.map(c=>[c.target_id,c]));
   const ov=obs.ovViewByNode.get(node.id);
   const cfg=node?.overview_latency&&typeof node.overview_latency==='object'?node.overview_latency:{mode:'cn',target_ids:[]};
   const cfgMode=cfg.mode==='custom'?'custom':'cn';
   const cfgIds=Array.isArray(cfg.target_ids)?cfg.target_ids.filter(id=>byId.has(id)):[];
-  const hasCn=obs.cnDisplayPairs.length>0||Boolean(obs.tempOvProv);
+
+  if(!cnEnabled){
+    if(ov?.targetId&&ov.targetId!=='all'&&byId.has(ov.targetId)){
+      return {mode:'custom',hasCustom:true,cnEnabled:false,customList,picked:[byId.get(ov.targetId)],activeTargetId:ov.targetId,isAll:false};
+    }
+    if(ov?.targetId==='all'){
+      return {mode:'custom',hasCustom:true,cnEnabled:false,customList,picked:customList.slice(0,6),activeTargetId:null,isAll:true};
+    }
+    const cfgSet=new Set(cfgIds);
+    const defPicked=(cfgSet.size?customList.filter(c=>cfgSet.has(c.target_id)):customList).slice(0,6);
+    return {mode:'custom',hasCustom:true,cnEnabled:false,customList,picked:defPicked,activeTargetId:defPicked.length===1?defPicked[0].target_id:null,isAll:!cfgIds.length};
+  }
 
   if(ov){
     if(ov.mode==='cn'){
-      return {mode:'cn',hasCustom:true,customList,picked:[],activeTargetId:null,isAll:false};
+      return {mode:'cn',hasCustom:true,cnEnabled:true,customList,picked:[],activeTargetId:null,isAll:false};
     }
     if(ov.targetId&&byId.has(ov.targetId)){
-      return {mode:'custom',hasCustom:true,customList,picked:[byId.get(ov.targetId)],activeTargetId:ov.targetId,isAll:false};
+      return {mode:'custom',hasCustom:true,cnEnabled:true,customList,picked:[byId.get(ov.targetId)],activeTargetId:ov.targetId,isAll:false};
     }
     if(ov.targetId==='all'){
-      return {mode:'custom',hasCustom:true,customList,picked:customList.slice(0,6),activeTargetId:null,isAll:true};
+      return {mode:'custom',hasCustom:true,cnEnabled:true,customList,picked:customList.slice(0,6),activeTargetId:null,isAll:true};
     }
   }
-  if(ov||cfgMode==='custom'||!hasCn){
+  if(ov||cfgMode==='custom'){
     const cfgSet=new Set(cfgIds);
     const defPicked=(cfgSet.size?customList.filter(c=>cfgSet.has(c.target_id)):customList).slice(0,6);
-    return {mode:'custom',hasCustom:true,customList,picked:defPicked,activeTargetId:defPicked.length===1?defPicked[0].target_id:null,isAll:!cfgIds.length};
+    return {mode:'custom',hasCustom:true,cnEnabled:true,customList,picked:defPicked,activeTargetId:defPicked.length===1?defPicked[0].target_id:null,isAll:!cfgIds.length};
   }
-  return {mode:'cn',hasCustom:true,customList,picked:[],activeTargetId:null,isAll:false};
+  return {mode:'cn',hasCustom:true,cnEnabled:true,customList,picked:[],activeTargetId:null,isAll:false};
 }
 
 function renderOverviewCustomMenu(node,view){
@@ -2343,7 +2374,8 @@ function renderOverviewProvGrid(activeSite,availRegions){
 
 function renderOverviewLatencyCard(node,site,family,win){
   const view=resolveOverviewView(node);
-  const modeSeg=view.hasCustom
+  if(view.mode==='none')return '';
+  const modeSeg=(view.hasCustom&&view.cnEnabled)
     ?`<div class="seg tight ov-lat-seg" role="tablist" aria-label="概览延迟视角"><button type="button" role="tab" aria-selected="${view.mode==='custom'}" data-ov-lat-mode="${node.id}:custom" class="${view.mode==='custom'?'on':''}">自定义</button><button type="button" role="tab" aria-selected="${view.mode==='cn'}" data-ov-lat-mode="${node.id}:cn" class="${view.mode==='cn'?'on':''}">国内三网</button></div>`
     :'';
 

@@ -1030,42 +1030,67 @@ class CustomTargetOrderTests(unittest.TestCase):
 
     def test_cn_latency_display_config_and_public_sync(self):
         endpoint = '/api/admin/latency/cn-display'
+        intl_ep = '/api/admin/latency/intl-config'
         self.api(endpoint, None, 401, admin=False)
         self.api(endpoint, {'items': ['江苏电信']}, 403, admin=False)
+        self.api(intl_ep, None, 401, admin=False)
+        self.api(intl_ep, {'enabled': True}, 403, admin=False)
 
         init_cfg = self.api(endpoint)
         self.assertEqual(init_cfg['items'], [])
+        self.assertEqual(init_cfg['node_ids'], [])
+        self.assertEqual(init_cfg['interval_sec'], 60)
+        self.assertEqual(init_cfg['max_fast_provinces'], 8)
         self.assertEqual(len(init_cfg['provinces']), 31)
         self.assertEqual(init_cfg['provinces'][:2], ['北京', '天津'])
         self.assertEqual(init_cfg['carriers'], ['电信', '联通', '移动'])
 
+        intl_init = self.api(intl_ep)
+        self.assertFalse(intl_init['enabled'])
+
         pub0 = self.api('/api/nodes', admin=False)
         self.assertEqual(pub0['cn_display'], [])
+        self.assertFalse(pub0['intl_enabled'])
         live0 = self.api('/api/nodes/live', admin=False)
         self.assertEqual(live0['cn_display'], [])
+        self.assertFalse(live0['intl_enabled'])
 
         for bad in (
             {'items': 'not-a-list'},
             {'items': ['未知省电信']},
             {'items': [123]},
+            {'node_ids': [999999]},
+            {'interval_sec': 7},
         ):
             self.api(endpoint, bad, 400)
+        self.api(intl_ep, {'enabled': 'yes'}, 400)
 
+        nid = self.api('/api/admin/nodes')['nodes'][0]['id']
         saved = self.api(endpoint, {
             'items': ['江苏移动', '上海联通', '江苏电信', '江苏移动', '北京电信'],
+            'node_ids': [nid],
+            'interval_sec': 5,
         })
         self.assertEqual(saved, {
             'ok': True,
             'items': ['北京电信', '上海联通', '江苏电信', '江苏移动'],
+            'node_ids': [nid],
+            'interval_sec': 5,
         })
+        self.assertEqual(self.api(intl_ep, {'enabled': True}), {'ok': True, 'enabled': True})
         pub1 = self.api('/api/nodes', admin=False)
         self.assertEqual(pub1['cn_display'], ['北京电信', '上海联通', '江苏电信', '江苏移动'])
+        self.assertTrue(pub1['intl_enabled'])
         live1 = self.api('/api/nodes/live', admin=False)
         self.assertEqual(live1['cn_display'], ['北京电信', '上海联通', '江苏电信', '江苏移动'])
+        self.assertTrue(live1['intl_enabled'])
 
-        cleared = self.api(endpoint, {'items': []})
-        self.assertEqual(cleared, {'ok': True, 'items': []})
-        self.assertEqual(self.api('/api/nodes', admin=False)['cn_display'], [])
+        self.assertEqual(self.api(intl_ep, {'enabled': False}), {'ok': True, 'enabled': False})
+        cleared = self.api(endpoint, {'items': [], 'node_ids': [], 'interval_sec': 60})
+        self.assertEqual(cleared, {'ok': True, 'items': [], 'node_ids': [], 'interval_sec': 60})
+        pub2 = self.api('/api/nodes', admin=False)
+        self.assertEqual(pub2['cn_display'], [])
+        self.assertFalse(pub2['intl_enabled'])
 
 
 class CompareLatencyTests(unittest.TestCase):

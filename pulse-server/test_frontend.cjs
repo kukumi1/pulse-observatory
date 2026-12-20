@@ -201,9 +201,9 @@ async function main(){
   await ev("document.querySelector('#preset-auto-renew').click()");
   await until(()=>ev("document.querySelector('#preset-renew-hint').textContent.includes('1 年')"));
   await ev("document.querySelector('#preset-traffic-limit').value='200'; document.querySelector('#preset-traffic-limit').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('[data-tests-preset=\"preset:nat\"]').click()");
-  assert(await ev("!document.querySelector('#preset-traffic-used').disabled && document.querySelector('[data-tests-preset=\"preset:nat\"]').classList.contains('on') && !document.querySelector('[data-tests-preset=\"preset:all\"]').classList.contains('on') && document.querySelector('#preset-tests-count').classList.contains('is-partial')"));
+  assert(await ev("!document.querySelector('#preset-cn-fast-box') && document.querySelectorAll('input[data-test-chk=\"preset\"]').length===5 && !document.querySelector('#preset-traffic-used').disabled && document.querySelector('[data-tests-preset=\"preset:nat\"]').classList.contains('on') && !document.querySelector('[data-tests-preset=\"preset:all\"]').classList.contains('on') && document.querySelector('#preset-tests-count').classList.contains('is-partial')"));
   await ev("document.querySelector('#apply-preset').click()");
-  await until(()=>ev("!document.querySelector('#enroll-preset-summary').hidden && !document.querySelector('#enroll-preset-summary').classList.contains('is-pending') && document.querySelector('#enroll-preset-summary').textContent.includes('Jcloud-ES') && document.querySelector('#enroll-preset-summary').textContent.includes('$12.5 / 年') && document.querySelector('#enroll-preset-summary').textContent.includes('自动续费·按年') && document.querySelector('#enroll-preset-summary').textContent.includes('限流 200 GB') && document.querySelector('#enroll-preset-summary').textContent.includes('2/9 项')"));
+  await until(()=>ev("!document.querySelector('#enroll-preset-summary').hidden && !document.querySelector('#enroll-preset-summary').classList.contains('is-pending') && document.querySelector('#enroll-preset-summary').textContent.includes('Jcloud-ES') && document.querySelector('#enroll-preset-summary').textContent.includes('$12.5 / 年') && document.querySelector('#enroll-preset-summary').textContent.includes('自动续费·按年') && document.querySelector('#enroll-preset-summary').textContent.includes('限流 200 GB') && document.querySelector('#enroll-preset-summary').textContent.includes('1/5 项')"));
   assert.equal(await ev("document.querySelector('#install-command').textContent"), origEnrollCmd, 'In-place preset sync must keep the same install command token');
   await ev("document.querySelector('[data-psel-btn=\"preset-price-currency\"]').click()");
   await until(()=>ev("!!document.querySelector('#enroll-dialog .psel-pop .psel-opt')"));
@@ -224,7 +224,7 @@ async function main(){
   await ev("document.querySelector('#enroll-dialog [data-close=enroll-dialog]').click()");
   await ev("document.querySelector('#node-rows [data-node-action=edit]').click()");
   await until(()=>ev("document.querySelector('#node-dialog').open"));
-  assert(await ev("Array.from(document.querySelectorAll('input[data-test-chk=\"edit\"]')).every(b=>{const r=b.getBoundingClientRect();return Math.round(r.width)===16 && Math.round(r.height)===16}) && document.querySelector('#edit-auto-renew').getBoundingClientRect().height<=18 && document.querySelector('[data-tests-preset=\"edit:all\"]').classList.contains('on')"));
+  assert(await ev("!document.querySelector('#edit-cn-fast-box') && document.querySelectorAll('input[data-test-chk=\"edit\"]').length===5 && Array.from(document.querySelectorAll('input[data-test-chk=\"edit\"]')).every(b=>{const r=b.getBoundingClientRect();return Math.round(r.width)===16 && Math.round(r.height)===16}) && document.querySelector('#edit-auto-renew').getBoundingClientRect().height<=18 && document.querySelector('[data-tests-preset=\"edit:all\"]').classList.contains('on') && document.querySelector('#edit-tests-count').textContent==='全部启用 5 / 5'"));
   await ev("document.querySelector('#edit-price-amount').value='9.9'");
   await ev("document.querySelector('[data-psel-btn=\"edit-price-currency\"]').click()");
   await until(()=>ev("!!document.querySelector('#node-dialog .psel-pop .psel-opt')"));
@@ -233,20 +233,16 @@ async function main(){
   await until(()=>ev("document.querySelector('#edit-expiry-mode').value==='date' && /^\\d{4}-\\d{2}-\\d{2}$/.test(document.querySelector('#edit-expiry-date').value) && !document.querySelector('#edit-auto-renew').disabled"));
   await ev("document.querySelector('#edit-auto-renew').click()");
   await until(()=>ev("document.querySelector('#edit-renew-hint').textContent.includes('跟随价格周期') && document.querySelector('#edit-renew-hint').textContent.includes('1 个月')"));
-  await ev("document.querySelector('#edit-traffic-limit').value='500'; document.querySelector('#edit-traffic-limit').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#edit-traffic-used').value='61.01'; document.querySelector('#edit-traffic-used').dispatchEvent(new Event('input',{bubbles:true}))");
-  await ev("document.querySelector('[data-psel-btn=\"edit-cn-scope\"]').click()");
-  await until(()=>ev("!!document.querySelector('#node-dialog .psel-pop .psel-opt')"));
-  await ev("Array.from(document.querySelectorAll('#node-dialog .psel-pop .psel-opt')).find(b=>b.textContent.includes('仅测指定省份')).click()");
-  await until(()=>ev("!document.querySelector('#edit-cn-prov-wrap').hidden && document.querySelector('#edit-cn-interval').value==='5' && document.querySelector('[data-cn-prov=\"edit:四川\"]').classList.contains('on') && document.querySelectorAll('#edit-cn-fast-box [style]').length===0"));
+  await ev("document.querySelector('#edit-traffic-limit').value='500'; document.querySelector('#edit-traffic-limit').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#edit-traffic-used').value='61.01'; document.querySelector('#edit-traffic-used').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('[data-tests-preset=\"edit:nat\"]').click()");
   await ev("document.querySelector('#node-form').requestSubmit()");
-  await until(()=>ev("!document.querySelector('#node-dialog').open && document.querySelector('#node-rows').textContent.includes('€9.9 / 月') && !!document.querySelector('#node-rows .exp-tag.is-renew') && document.querySelector('#node-rows .exp-tag').textContent.includes('↻') && !!document.querySelector('#node-rows .quota-tag') && document.querySelector('#node-rows').textContent.includes('三网 四川 · 5s')"));
+  await until(()=>ev("!document.querySelector('#node-dialog').open && document.querySelector('#node-rows').textContent.includes('€9.9 / 月') && !!document.querySelector('#node-rows .exp-tag.is-renew') && document.querySelector('#node-rows .exp-tag').textContent.includes('↻') && !!document.querySelector('#node-rows .quota-tag') && document.querySelector('#node-rows').textContent.includes('探针 1/5')"));
   await ev("document.querySelector('#node-rows [data-node-action=edit]').click()");
-  await until(()=>ev("document.querySelector('#node-dialog').open && document.querySelector('#edit-price-amount').value==='9.9' && document.querySelector('#edit-price-currency').value==='€' && document.querySelector('#edit-price-period').value==='/ 月' && document.querySelector('#edit-expiry-mode').value==='date' && document.querySelector('#edit-auto-renew').checked===true && document.querySelector('#edit-renew-cycle').value==='auto' && document.querySelector('#edit-traffic-limit').value==='500' && document.querySelector('#edit-traffic-used').value==='' && document.querySelector('#edit-traffic-used-unit').value==='GB' && !document.querySelector('#edit-traffic-quota-box').hidden && document.querySelector('#edit-traffic-quota-text').textContent.includes('61.01 GB / 500 GB') && document.querySelector('#edit-cn-scope').value==='provinces' && document.querySelector('#edit-cn-interval').value==='5'"));
+  await until(()=>ev("document.querySelector('#node-dialog').open && document.querySelector('#edit-price-amount').value==='9.9' && document.querySelector('#edit-price-currency').value==='€' && document.querySelector('#edit-price-period').value==='/ 月' && document.querySelector('#edit-expiry-mode').value==='date' && document.querySelector('#edit-auto-renew').checked===true && document.querySelector('#edit-renew-cycle').value==='auto' && document.querySelector('#edit-traffic-limit').value==='500' && document.querySelector('#edit-traffic-used').value==='' && document.querySelector('#edit-traffic-used-unit').value==='GB' && !document.querySelector('#edit-traffic-quota-box').hidden && document.querySelector('#edit-traffic-quota-text').textContent.includes('61.01 GB / 500 GB') && document.querySelector('[data-tests-preset=\"edit:nat\"]').classList.contains('on')"));
   await ev("document.querySelector('[data-psel-btn=\"edit-traffic-used-unit\"]').click()");
   await until(()=>ev("!!document.querySelector('#node-dialog .psel-pop .psel-opt')"));
   await ev("Array.from(document.querySelectorAll('#node-dialog .psel-pop .psel-opt')).find(b=>b.textContent.includes('MB')).click()");
   await ev("document.querySelector('#edit-traffic-used').value='381.11'; document.querySelector('#edit-traffic-used').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('[data-tests-preset=\"edit:all\"]').click(); document.querySelector('#node-form').requestSubmit()");
-  await until(()=>ev("!document.querySelector('#node-dialog').open && !document.querySelector('#node-rows').textContent.includes('三网 四川 · 5s') && document.querySelector('#node-rows').textContent.includes('381.11 MB/500 GB')"));
+  await until(()=>ev("!document.querySelector('#node-dialog').open && !document.querySelector('#node-rows').textContent.includes('探针 1/5') && document.querySelector('#node-rows').textContent.includes('381.11 MB/500 GB')"));
   await ev("document.querySelector('[data-psel-btn=\"status-filter\"]').click()");
   await until(()=>ev("!!document.querySelector('.psel-pop [role=option]')"));
   await ev("Array.from(document.querySelectorAll('.psel-pop .psel-opt')).find(b=>b.textContent.includes('在线')).click()");
@@ -299,15 +295,18 @@ async function main(){
   await ev("Array.from(document.querySelectorAll('.psel-pop .psel-opt')).find(b=>b.textContent.includes('每 12 小时')).click()");
   await until(()=>ev("document.querySelector('#ipq-cfg-interval').value==='43200' && document.querySelector('[data-psel-btn=\"ipq-cfg-interval\"]').textContent.includes('每 12 小时')"));
   await ev("document.querySelector('[data-view=latency]').click()");
-  await until(()=>ev("!document.querySelector('#view-latency').hidden && document.querySelector('#cn-display-count')?.textContent.includes('默认不勾选任何省份') && document.querySelector('#panel-body-cn_display')?.hidden===false && document.querySelectorAll('#cn-display-grid .tgt-prov-box').length===31"));
+  await until(()=>ev("!document.querySelector('#view-latency').hidden && document.querySelector('#cn-display-count')?.textContent.includes('默认不检测') && document.querySelector('#intl-latency-badge')?.textContent.includes('已关闭') && document.querySelector('#panel-body-cn_display')?.hidden===false && document.querySelectorAll('#cn-display-grid .tgt-prov-box').length===31 && document.querySelectorAll('#cn-display-node-chips .ct-chip').length===1"));
   if(!await ev("!!document.querySelector('script[src^=\"/admin.js?v=\"]') && !!document.querySelector('link[href^=\"/admin.css?v=\"]')"))throw Error('admin assets are not fingerprinted');
   assert.deepEqual(await ev("[location.hash, document.querySelector('#new-node').hidden, document.querySelector('#nav-latency-badge').hidden, !!document.querySelector('#new-target'), !!document.querySelector('#target-more'), document.querySelector('#cn-display-grid .tgt-prov-box strong')?.textContent]"), ['#latency', true, true, false, false, '北京']);
   await call('Page.reload');
   await until(()=>ev("document.querySelector('#app-shell')?.hidden===false && !document.querySelector('#view-latency').hidden && location.hash==='#latency' && document.querySelector('[data-view=latency]').getAttribute('aria-current')==='page' && document.querySelector('#new-node').hidden===true"));
-  await until(()=>ev("document.querySelector('#cn-display-count')?.textContent.includes('默认不勾选任何省份') && document.querySelectorAll('#cn-display-grid .tgt-prov-box').length===31"));
-  // Create a custom latency task in admin UI (Komari-style) and verify by-task & by-node views
+  await until(()=>ev("document.querySelector('#cn-display-count')?.textContent.includes('默认不检测') && document.querySelectorAll('#cn-display-grid .tgt-prov-box').length===31"));
+  // Create a custom latency task in admin UI: verify new dialog defaults to 0 pre-selected nodes until manually picked
   await ev("document.querySelector('#new-custom-task').click()");
   await until(()=>ev("document.querySelector('#custom-task-dialog').open && !!document.querySelector('#custom-task-dialog [data-psel-btn=\"ct-protocol\"]') && document.querySelectorAll('#ct-node-chips .ct-chip').length>=1"));
+  assert.equal(await ev("ui.customTaskSelectedNodes.size"), 0);
+  await ev("document.querySelector('[data-ct-pick=\"online\"]').click()");
+  assert.equal(await ev("ui.customTaskSelectedNodes.size"), 1);
   assert.equal(await ev("!!$('ct-node-quick')"),false);
   for(const [width,columns] of [[681,2],[680,1],[390,1]]){
    await call('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:false});
@@ -370,14 +369,23 @@ async function main(){
   await toggleFacOverview(false);
   await editFac(false);
   await toggleFacOverview(true);
-  assert.equal(await ev("document.querySelector('[data-collapse-panel=cn_display] h2')?.textContent.trim()"), '全国三网展示');
-  assert(await ev("document.querySelectorAll('#view-latency [style]').length===0 && document.querySelector('#nav-latency-badge')?.textContent==='1'"));
+  assert.equal(await ev("document.querySelector('[data-collapse-panel=cn_display] h2')?.textContent.trim()"), '全国三网延迟');
+  assert(await ev("document.querySelectorAll('#view-latency [style]').length===0 && document.querySelectorAll('select:not(.psel-native)').length===0 && document.querySelector('#nav-latency-badge')?.textContent==='1'"));
+  // Check node + 5s high-freq + Jiangsu province in unified CN latency panel, plus Intl master toggle
+  await ev("document.querySelector('[data-cn-node-pick=\"all\"]').click()");
+  await ev("document.querySelector('[data-psel-btn=\"cn-display-interval\"]').click()");
+  await until(()=>ev("!!document.querySelector('.psel-pop .psel-opt')"));
+  await ev("Array.from(document.querySelectorAll('.psel-pop .psel-opt')).find(b=>b.textContent.includes('每 5 秒')).click()");
   await ev("document.querySelector('[data-cn-prov=\"江苏\"]').click()");
-  await until(()=>ev("document.querySelector('#cn-display-count')?.textContent.includes('已勾选 1 个省份 / 共 3 项') && document.querySelector('#nav-latency-badge')?.textContent==='4'"));
-  await until(async()=>(await api('/api/admin/latency/cn-display')).items.join(',')==='江苏电信,江苏联通,江苏移动');
-  await ev("document.querySelector('#cn-display-clear').click()");
-  await until(()=>ev("document.querySelector('#cn-display-count')?.textContent.includes('默认不勾选任何省份') && document.querySelector('#nav-latency-badge')?.textContent==='1'"));
-  await until(async()=>(await api('/api/admin/latency/cn-display')).items.length===0);
+  await until(()=>ev("document.querySelector('#cn-display-count')?.textContent.includes('运行中') && document.querySelector('#cn-display-count')?.textContent.includes('每 5 秒高频检测') && document.querySelector('#nav-latency-badge')?.textContent==='4'"));
+  await until(async()=>{const r=await api('/api/admin/latency/cn-display'); return r.items.join(',')==='江苏电信,江苏联通,江苏移动' && r.node_ids.join(',')===String(id) && r.interval_sec===5;});
+  await ev("document.querySelector('#intl-latency-toggle').click()");
+  await until(()=>ev("document.querySelector('#intl-latency-badge')?.textContent.includes('运行中') && document.querySelector('#nav-latency-badge')?.textContent==='5'"));
+  await ev("document.querySelector('#intl-latency-toggle').click()");
+  await until(()=>ev("document.querySelector('#intl-latency-badge')?.textContent.includes('已关闭') && document.querySelector('#nav-latency-badge')?.textContent==='4'"));
+  await ev("document.querySelector('#cn-display-clear').click(); document.querySelector('[data-cn-node-pick=\"none\"]').click()");
+  await until(()=>ev("document.querySelector('#cn-display-count')?.textContent.includes('默认不检测') && document.querySelector('#nav-latency-badge')?.textContent==='1'"));
+  await until(async()=>{const r=await api('/api/admin/latency/cn-display'); return r.items.length===0 && r.node_ids.length===0;});
   await ev("document.querySelector('.panel-toggle-btn[data-panel-toggle=cn_display]').click()");
   await until(()=>ev("document.querySelector('#panel-body-cn_display')?.hidden===true && document.querySelector('.panel-toggle-btn[data-panel-toggle=cn_display]')?.textContent.includes('展开')"));
   await ev("document.querySelector('.panel-toggle-btn[data-panel-toggle=cn_display]').click()");
@@ -581,29 +589,33 @@ async function main(){
   await api('/api/agent/observations',{latencies:[{target_id:cnTarget.id,family:'ipv4',status:'ok',rtt_ms:18.4,measured_at:obsNow},{target_id:intlTarget.id,family:'ipv4',status:'ok',rtt_ms:42.5,measured_at:obsNow},{target_id:customTask.id,family:'ipv4',status:'ok',rtt_ms:28.5,sent:3,lost:0,measured_at:obsNow-120},{target_id:customTask.id,family:'ipv4',status:'ok',rtt_ms:29.1,sent:3,lost:0,measured_at:obsNow}],traces:[{target_id:cnTarget.id,protocol:'tcp',family:'ipv4',hops:[{hop:1,ip:'59.43.1.1',hostname:'core1.cn2.example.net',whois:'CN2-GIA',asn:4809,org:'中国电信 CN2',location:'广州',loss_pct:0,last_ms:18.4,avg_ms:18.4,best_ms:18.0,wrst_ms:19.1},{hop:2,asn:4809,org:'中国电信 CN2',location:'上海',loss_pct:0,last_ms:21.2,avg_ms:21.2,best_ms:20.8,wrst_ms:21.9}]}]},token);
   await navigate('/');
   await until(()=>ev("document.querySelector('[data-row-id]')?.textContent.includes('现场测试 VPS')"));
-  // Verify neutral unselected default: no hardcoded Sichuan/BJ/SH/GD pills, no CN columns until checked or temp-picked
-  assert.deepEqual(await ev("[document.querySelectorAll('[data-quick-site]').length, document.querySelector('.home-prov-more')?.textContent.includes('选择省份'), document.querySelectorAll('[data-lat-cell]').length]"), [0, true, 0]);
-  // Visitor temporary dropdown selection on home page works and can be collapsed back
-  await ev("document.querySelector('[data-toggle-menu=prov]').click()");
-  await until(()=>ev("!!document.querySelector('.home-prov-pop [data-home-pick-prov=\"四川\"]')"));
-  await ev("document.querySelector('.home-prov-pop [data-home-pick-prov=\"四川\"]').click()");
+  // Verify zero-CN & zero-Intl default when only custom task is bound: home auto-selects Custom scope, hides CN/Intl scopes & hides Intl tab on node detail
+  assert.deepEqual(await ev("[state.scope, !!document.querySelector('[data-setting=scope]'), document.querySelector('.home-custom-pill')?.textContent.includes('FAC-TW')]"), ['自定义', false, true]);
+  await ev("document.querySelector('.lu-node-name').click()");
+  await until(()=>ev("!!document.querySelector('#ov-lat-card')"));
+  assert.deepEqual(await ev("[!!document.querySelector('[data-detail-tab=国际]'), !!document.querySelector('[data-ov-lat-mode$=\":cn\"]'), document.querySelector('#ov-lat-card')?.dataset.ovMode]"), [false, false, 'custom']);
+  // Test >6 checked CN items on node: overview card caps at 6 columns while latency tab displays all checked items
+  await api('/api/admin/latency/cn-display',{items:['北京电信','北京联通','北京移动','上海电信','上海联通','上海移动','四川电信'],node_ids:[id],interval_sec:60});
+  await ev("refresh()");
+  await until(()=>ev("state.cnDisplay.length===7 && !!document.querySelector('[data-ov-lat-mode$=\":cn\"]')"));
+  await ev("document.querySelector('[data-ov-lat-mode$=\":cn\"]').click()");
+  await until(()=>ev("document.querySelector('#ov-lat-card')?.dataset.ovMode==='cn' && document.querySelectorAll('#ov-lat-card .ov-lat-col').length===6 && document.querySelector('#ov-lat-card')?.textContent.includes('6/7')"));
+  // Now enable Sichuan 3-carrier @ 5s high-freq + Intl master toggle in admin so subsequent home/overview/compare E2E assertions verify live dual-track CN & Intl display
+  await api('/api/admin/latency/cn-display',{items:['四川电信','四川联通','四川移动'],node_ids:[id],interval_sec:5});
+  await api('/api/admin/latency/intl-config',{enabled:true});
+  await navigate('/');
+  await until(()=>ev("document.querySelector('[data-row-id]')?.textContent.includes('现场测试 VPS') && state.cnDisplay.length===3 && state.intlEnabled===true"));
+  await ev("if(state.scope!=='国内')document.querySelector('[data-setting=scope][data-value=国内]')?.click()");
   await until(()=>ev("document.querySelector('[data-row-id]')?.textContent.includes('18.4 ms') && document.querySelectorAll('[data-lat-cell]').length===3"));
+  // Visitor temporary province dropdown switch on home page & restore default
+  await ev("document.querySelector('[data-toggle-menu=prov]').click()");
+  await until(()=>ev("!!document.querySelector('.home-prov-pop [data-home-pick-prov=\"北京\"]')"));
+  await ev("document.querySelector('.home-prov-pop [data-home-pick-prov=\"北京\"]').click()");
+  await until(()=>ev("state.tempSite==='北京'"));
   await ev("document.querySelector('[data-toggle-menu=prov]').click()");
   await until(()=>ev("!!document.querySelector('.home-prov-pop [data-home-pick-prov=\"\"]')"));
   await ev("document.querySelector('.home-prov-pop [data-home-pick-prov=\"\"]').click()");
-  await until(()=>ev("document.querySelectorAll('[data-lat-cell]').length===0"));
-  // Test >6 checked CN items: overview card caps at 6 columns while latency tab displays all checked items
-  await api('/api/admin/latency/cn-display',{items:['北京电信','北京联通','北京移动','上海电信','上海联通','上海移动','四川电信']});
-  await ev("refresh()");
-  await until(()=>ev("state.cnDisplay.length===7"));
-  await ev("document.querySelector('.lu-node-name').click()");
-  await until(()=>ev("!!document.querySelector('#ov-lat-card')"));
-  await ev("document.querySelector('[data-ov-lat-mode$=\":cn\"]').click()");
-  await until(()=>ev("document.querySelector('#ov-lat-card')?.dataset.ovMode==='cn' && document.querySelectorAll('#ov-lat-card .ov-lat-col').length===6 && document.querySelector('#ov-lat-card')?.textContent.includes('6/7')"));
-  // Now check Sichuan 3-carrier globally in admin so subsequent home/overview/compare E2E assertions verify live checked CN display
-  await api('/api/admin/latency/cn-display',{items:['四川电信','四川联通','四川移动']});
-  await navigate('/');
-  await until(()=>ev("document.querySelector('[data-row-id]')?.textContent.includes('现场测试 VPS') && state.cnDisplay.length===3"));
+  await until(()=>ev("state.tempSite==='' && document.querySelector('[data-row-id]')?.textContent.includes('18.4 ms')"));
   assert(await ev("document.documentElement.dataset.theme==='dark' && document.querySelector('[data-live-theme=dark]').classList.contains('on')"));
   await ev("document.querySelector('[data-live-theme=light]').click()");
   assert(await ev("document.documentElement.dataset.theme==='light' && localStorage.getItem('pulse.theme')==='light' && document.querySelector('[data-live-theme=light]').classList.contains('on')"));
@@ -933,6 +945,7 @@ c.commit();c.close()`,path.join(dir,'test.sqlite3'),String(id),String(nowSec)]);
   await api(`/api/admin/nodes/${id2}/edit`,{name:'SG-Landing',provider:'RackNerd.com',location:'SG',specs:'c6g.medium · 1 vCPU',price:'$2/月'});
   await api('/api/agent/heartbeat',{hostname:'sg-peer-2',os:'Linux 6.6',agent_version:'2.6.0',ipv6_configured:false,public_ips:{ipv4:'127.0.0.1'}},tok2);
   await api(`/api/admin/nodes/${id2}/publish`,{published:true});
+  await api('/api/admin/latency/cn-display',{items:['四川电信','四川联通','四川移动'],node_ids:[id,id2],interval_sec:5});
   // Update node 1 to 2.6.0 with public IPv4 as well
   const st1=JSON.parse(fs.readFileSync(path.join(dir,'agent.json'),'utf8'));
   await api('/api/agent/heartbeat',{hostname:'test-node-1',os:'Linux 6.6',agent_version:'2.6.0',ipv6_configured:false,public_ips:{ipv4:'127.0.0.1'}},st1.token);
@@ -1441,10 +1454,14 @@ c.commit();c.close()`,path.join(dir,'test.sqlite3'),String(id),String(nowSec)]);
   const both=[id,id2];
   await ev("$('new-custom-task').click()");
   assert.equal(await ev("$('ct-target').value"),'');
+  await checkPool(both,[]);
+  await pickNodes('online');
   await checkPool(both,both);
   await quickTask('v6');
   await checkPool([id],[id]);
   await quickTask('v4');
+  await checkPool(both,[id]);
+  await pickNodes('online');
   await checkPool(both,both);
   await inputTask('name','V6VPS-HK-NAT');
   await inputTask('target','probe.example.com');
@@ -1452,6 +1469,8 @@ c.commit();c.close()`,path.join(dir,'test.sqlite3'),String(id),String(nowSec)]);
   await inputTask('name','成都电信V6');
   await checkPool([id],[id]);
   await inputTask('target','sc-ct-v4.ip.zstaticcdn.com:443');
+  await checkPool(both,[id]);
+  await pickNodes('online');
   await checkPool(both,both);
   await inputTask('name','V6VPS-HK-NAT');
   await inputTask('target','sc-ct-v6.ip.zstaticcdn.com:443');

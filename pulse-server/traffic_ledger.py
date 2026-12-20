@@ -24,16 +24,21 @@ TRAFFIC_MODE_LABELS: dict[str, str] = {
 TRAFFIC_RESET_MODES: tuple[str, ...] = ('auto', 'day', 'never')
 
 TEST_KEYS: tuple[str, ...] = (
-    'latency_cn',
-    'latency_intl',
-    'latency_custom',
     'route',
-    'speedtest',
     'ipquality',
     'bgp',
     'block',
     'benchmark',
 )
+LEGACY_IGNORED_TEST_KEYS: frozenset[str] = frozenset({
+    'latency_cn',
+    'latency_intl',
+    'latency_custom',
+    'speedtest',
+    'cn_scope',
+    'cn_provinces',
+    'cn_interval',
+})
 CN_PROVINCES: tuple[str, ...] = (
     '北京', '天津', '河北', '山西', '内蒙古',
     '辽宁', '吉林', '黑龙江',
@@ -46,12 +51,7 @@ CN_PROVINCE_SET: frozenset[str] = frozenset(CN_PROVINCES)
 CN_INTERVAL_CHOICES: tuple[int, ...] = (5, 10, 15, 30, 60)
 MAX_FAST_CN_PROVINCES: int = 8
 
-DEFAULT_TESTS_CONFIG: dict[str, object] = {
-    **{k: True for k in TEST_KEYS},
-    'cn_scope': 'all',
-    'cn_provinces': [],
-    'cn_interval': 60,
-}
+DEFAULT_TESTS_CONFIG: dict[str, bool] = {k: True for k in TEST_KEYS}
 
 DEFAULT_TRAFFIC_CONFIG: dict[str, int | str] = {
     'limit_bytes': 0,
@@ -332,16 +332,12 @@ def serialize_traffic_config(cfg: dict[str, int | str] | None) -> str | None:
     return json.dumps(norm, ensure_ascii=False, separators=(',', ':'))
 
 
-def _default_tests_dict() -> dict[str, object]:
-    out: dict[str, object] = {k: True for k in TEST_KEYS}
-    out['cn_scope'] = 'all'
-    out['cn_provinces'] = []
-    out['cn_interval'] = 60
-    return out
+def _default_tests_dict() -> dict[str, bool]:
+    return {k: True for k in TEST_KEYS}
 
 
-def parse_tests_config(raw: str | dict | None) -> dict[str, object]:
-    """Parse per-node enabled test suite flags and optional CN province/high-freq settings."""
+def parse_tests_config(raw: str | dict | None) -> dict[str, bool]:
+    """Parse per-node enabled single-machine probe flags (5 items; legacy latency/speed keys ignored)."""
     out = _default_tests_dict()
     if not raw:
         return out
@@ -359,154 +355,99 @@ def parse_tests_config(raw: str | dict | None) -> dict[str, object]:
     for k in TEST_KEYS:
         if isinstance(data.get(k), bool):
             out[k] = bool(data[k])
-    raw_provs = data.get('cn_provinces')
-    provs: list[str] = []
-    if isinstance(raw_provs, list):
-        seen_p: set[str] = set()
-        for item in raw_provs:
-            if isinstance(item, str):
-                p = item.strip()
-                if p in CN_PROVINCE_SET and p not in seen_p:
-                    seen_p.add(p)
-                    provs.append(p)
-    scope = data.get('cn_scope')
-    if scope == 'provinces' and provs:
-        out['cn_scope'] = 'provinces'
-        out['cn_provinces'] = provs
-    else:
-        out['cn_scope'] = 'all'
-        out['cn_provinces'] = provs
-    iv = data.get('cn_interval')
-    if type(iv) is int and iv in CN_INTERVAL_CHOICES:
-        if out['cn_scope'] == 'provinces' and len(provs) <= MAX_FAST_CN_PROVINCES:
-            out['cn_interval'] = iv
-        else:
-            out['cn_interval'] = 60
     return out
 
 
 def validate_tests_config(
     raw: object,
     existing: dict[str, object] | None = None,
-) -> dict[str, object]:
-    """Validate incoming admin tests_config dictionary."""
+) -> dict[str, bool]:
+    """Validate incoming admin tests_config dictionary while ignoring legacy latency/speed keys."""
     base = parse_tests_config(existing) if existing else _default_tests_dict()
     if raw is None:
         return base
     if not isinstance(raw, dict):
         raise ValueError('tests_config 格式错误')
     out = dict(base)
-    out['cn_provinces'] = list(base.get('cn_provinces') or [])  # type: ignore[arg-type]
-    allowed_extra = {'cn_scope', 'cn_provinces', 'cn_interval'}
     for k, v in raw.items():
         if k in TEST_KEYS:
             if type(v) is not bool:
                 raise ValueError(f'测试开关 {k} 须为布尔值')
             out[k] = v
-        elif k not in allowed_extra:
+        elif k in LEGACY_IGNORED_TEST_KEYS:
+            continue
+        else:
             raise ValueError(f'不支持的测试模块项：{k}')
-
-    if 'cn_scope' in raw:
-        sc = raw.get('cn_scope')
-        if sc not in ('all', 'provinces'):
-            raise ValueError('国内三网范围仅支持 all（全国 31 省）或 provinces（指定省份）')
-        out['cn_scope'] = sc
-
-    if 'cn_provinces' in raw:
-        rp = raw.get('cn_provinces')
-        if not isinstance(rp, list) or len(rp) > 31:
-            raise ValueError('指定省份列表格式错误')
-        provs: list[str] = []
-        seen_p: set[str] = set()
-        for item in rp:
-            if not isinstance(item, str) or item.strip() not in CN_PROVINCE_SET:
-                raise ValueError(f'不支持的国内省份：{item}')
-            p = item.strip()
-            if p not in seen_p:
-                seen_p.add(p)
-                provs.append(p)
-        out['cn_provinces'] = provs
-
-    if 'cn_interval' in raw:
-        iv = raw.get('cn_interval')
-        if type(iv) is not int or iv not in CN_INTERVAL_CHOICES:
-            raise ValueError('国内三网探测间隔仅支持 5 / 10 / 15 / 30 / 60 秒')
-        out['cn_interval'] = iv
-
-    provs_now: list[str] = list(out.get('cn_provinces') or [])  # type: ignore[arg-type]
-    if out['cn_scope'] == 'provinces':
-        if bool(out.get('latency_cn', True)) and not provs_now:
-            raise ValueError('选择「仅测指定省份」时，请至少勾选 1 个省份（如 四川）')
-        if int(out.get('cn_interval') or 60) < 60 and len(provs_now) > MAX_FAST_CN_PROVINCES:  # type: ignore[arg-type]
-            raise ValueError(f'秒级高频模式（5–30 秒）最多同时选择 {MAX_FAST_CN_PROVINCES} 个省份，避免并发过高触发测速点风控')
-    else:
-        if int(out.get('cn_interval') or 60) < 60:  # type: ignore[arg-type]
-            if 'cn_interval' in raw and raw.get('cn_interval') != 60 and raw.get('cn_scope') == 'all':
-                raise ValueError('秒级高频（5–30 秒）仅支持在「仅测指定省份」模式下启用')
-            out['cn_interval'] = 60
     return out
 
 
 def serialize_tests_config(cfg: dict[str, object] | None) -> str | None:
-    """Return None if all tests are at default (all True, cn_scope='all', 60s), else compact JSON."""
+    """Return None if all 5 per-node tests are enabled (default), else compact JSON."""
     if not cfg:
         return None
     norm = parse_tests_config(cfg)
-    is_default = (
-        all(bool(norm.get(k, True)) for k in TEST_KEYS)
-        and norm.get('cn_scope') == 'all'
-        and int(norm.get('cn_interval') or 60) == 60  # type: ignore[arg-type]
-        and not norm.get('cn_provinces')
-    )
-    if is_default:
+    if all(bool(norm.get(k, True)) for k in TEST_KEYS):
         return None
     return json.dumps(norm, ensure_ascii=False, separators=(',', ':'))
 
 
-def effective_cn_interval(tests_cfg: dict[str, object] | None) -> int:
-    """Return effective CN probe interval (5..60s) for a node given its parsed tests_config."""
-    if not tests_cfg:
-        return 60
-    if tests_cfg.get('cn_scope') == 'provinces' and tests_cfg.get('cn_provinces'):
-        iv = tests_cfg.get('cn_interval')
-        if type(iv) is int and iv in CN_INTERVAL_CHOICES:
-            return iv
-    return 60
-
-
-def filter_targets_for_node_tests(
+def build_agent_observation_targets(
     targets: list[dict],
-    tests_cfg: dict[str, object],
+    *,
+    node_id: int,
+    cn_cfg: dict[str, object] | None = None,
+    intl_enabled: bool = False,
 ) -> list[dict]:
-    """Filter observation targets and stamp per-node CN high-frequency interval_sec when configured."""
-    allow_cn = bool(tests_cfg.get('latency_cn', True))
-    allow_intl = bool(tests_cfg.get('latency_intl', True))
-    allow_custom = bool(tests_cfg.get('latency_custom', True))
-    cn_scope = tests_cfg.get('cn_scope') if tests_cfg.get('cn_scope') == 'provinces' else 'all'
-    cn_provs = set(tests_cfg.get('cn_provinces') or []) if cn_scope == 'provinces' else set()  # type: ignore[arg-type]
-    cn_iv = effective_cn_interval(tests_cfg)
+    """Build dual-track observation targets for a node from unified Latency Tasks config.
 
-    if allow_cn and allow_intl and allow_custom and not cn_provs and cn_iv == 60:
-        return targets
-    if not allow_cn and not allow_intl and not allow_custom:
-        return []
+    - Custom / mesh targets: already bound via target_nodes SQL filter, always delivered.
+    - CN 3-carrier targets: delivered (all 93 national targets) ONLY when this node is checked
+      in cn_cfg['node_ids'] AND at least one item is checked in cn_cfg['items']. Checked items
+      receive high-frequency interval_sec (e.g. 5s) when configured, while remaining national
+      provinces silently run at the standard 60s cadence so temporary province switching in the
+      public UI always has data.
+    - International targets: delivered ONLY when the global intl_enabled toggle is True.
+    """
+    cn_items: set[str] = set()
+    cn_nodes: set[int] = set()
+    cn_fast_iv = 60
+    if isinstance(cn_cfg, dict):
+        raw_items = cn_cfg.get('items')
+        if isinstance(raw_items, (list, tuple, set)):
+            cn_items = {str(x) for x in raw_items if isinstance(x, str) and x}
+        raw_nids = cn_cfg.get('node_ids')
+        if isinstance(raw_nids, (list, tuple, set)):
+            for x in raw_nids:
+                if type(x) is int and x > 0:
+                    cn_nodes.add(x)
+        raw_iv = cn_cfg.get('interval_sec')
+        if type(raw_iv) is int and raw_iv in CN_INTERVAL_CHOICES and raw_iv < 60:
+            cn_fast_iv = raw_iv
+
+    cn_active = bool(cn_items) and (int(node_id) in cn_nodes)
+    allow_intl = bool(intl_enabled)
+
     out: list[dict] = []
     for t in targets:
         cat = t.get('category')
         if cat == 'cn':
-            if not allow_cn:
+            if not cn_active:
                 continue
-            if cn_provs and str(t.get('region') or '') not in cn_provs:
-                continue
-            if cn_iv != 60:
+            item_key = f"{t.get('region') or ''}{t.get('carrier') or ''}"
+            if cn_fast_iv < 60 and item_key in cn_items:
                 tc = dict(t)
-                tc['interval_sec'] = cn_iv
+                tc['interval_sec'] = cn_fast_iv
+                out.append(tc)
+            elif t.get('interval_sec') and int(t['interval_sec']) != 60:
+                tc = dict(t)
+                tc['interval_sec'] = 60
                 out.append(tc)
             else:
                 out.append(t)
-        elif cat == 'intl' and allow_intl:
-            out.append(t)
-        elif cat in ('custom', 'mesh') and allow_custom:
+        elif cat == 'intl':
+            if allow_intl:
+                out.append(t)
+        elif cat in ('custom', 'mesh'):
             out.append(t)
     return out
 

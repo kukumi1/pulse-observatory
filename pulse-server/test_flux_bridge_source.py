@@ -284,9 +284,7 @@ class FluxBridgeTests(unittest.TestCase):
         with self.srv.connection() as c:
             row, = c.execute('SELECT auto_publish, preset_json FROM quick_enrollments')
         self.assertEqual(row[0], 1)
-        preset = json.loads(row[1])
-        self.assertTrue(all(preset['tests_config'][k] for k in TEST_KEYS))
-        self.assertEqual([preset[k] for k in ('name', 'provider', 'group_name')], ['', '', ''])
+        self.assertIsNone(row[1])
 
     def test_cli_reconcile(self) -> None:
         """Combine automatic matches and repeated pairs, printing only sorted identifiers."""
@@ -750,7 +748,7 @@ class FluxBridgeTests(unittest.TestCase):
                   'via_node_id': 15, 'port_start': 10001, 'port_end': 20000,
                   'install_agent': False, 'skip_udp_probe': True}
         payload = {'access_mode': 'forward_only', 'name': 'Private', 'group_name': 'US',
-                   'traffic_config': {'limit_bytes': 1024**3}, 'tests_config': {'latency_cn': False}}
+                   'traffic_config': {'limit_bytes': 1024**3}, 'tests_config': {'route': False, 'latency_cn': False}}
         for key, invalid in [('host', ' bad.test'), ('ssh_user', '  '), ('ssh_port', True),
                              ('install_agent', 'false'), ('skip_udp_probe', 1), ('via_node_id', False)]:
             with self.subTest(key=key):
@@ -761,7 +759,8 @@ class FluxBridgeTests(unittest.TestCase):
         asset = self.request(NODES)['nodes'][0]
         self.assertEqual(asset['group_name'], 'US')
         self.assertEqual(asset['traffic_config']['limit_bytes'], 1024**3)
-        self.assertFalse(asset['tests_config']['latency_cn'])
+        self.assertFalse(asset['tests_config']['route'])
+        self.assertNotIn('latency_cn', asset['tests_config'])
         self.assertEqual(self.request('/api/nodes')['nodes'], [])
 
     def test_offline_login_and_nodes(self) -> None:

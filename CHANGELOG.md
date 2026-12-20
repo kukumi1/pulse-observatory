@@ -2,6 +2,13 @@
 
 All notable changes to **Pulse Observatory (心率跳动)** are documented in this file.
 
+## [1.3.2] - 2026-12-21
+
+### Improved
+- **Unified Latency Task Governance & Strict Zero-Default Telemetry**: Removed per-machine latency and speedtest switches (`latency_cn`, `latency_intl`, `latency_custom`, `speedtest`) and per-machine CN range boxes from Add/Edit Machine dialogs (retaining 5 baseline machine probes: `route`, `ipquality`, `bgp`, `block`, `benchmark`); consolidated all latency probing under **Latency Tasks (`延迟任务`)** and single-thread speedtests under **Quality Checks (`质量检测`)**, defaulting to zero active probing and zero blank placeholders on the public dashboard until explicitly enabled.
+- **Dual-Track CN 3-Carrier 5s Fast Probing & 60s Silent National Fallback**: Upgraded **Latency Tasks → CN 3-Carrier Latency (`全国三网延迟`)** with machine selection pills, a probe interval selector (`5s` / `10s` / `15s` / `30s` / `60s`), and 31-province × 3-carrier checkboxes—probing checked provinces at up to **5-second** real-time resolution for default public display while automatically running **60-second** background fallback across all remaining domestic provinces on selected machines so temporary visitor province switching never shows uncollected gaps.
+- **Global International Latency Master Switch & Independent Return-Path Traceroute Fallback**: Added a one-click **International Node Latency (`国际节点延迟`)** master switch (`GET/POST /api/admin/latency/intl-config`, off by default) that dynamically shows or hides public international latency views/tabs, and decoupled `agent.py` return-path traceroute scheduling via `route_config.trace_targets` so return-route analysis continues operating even when zero latency tasks are active.
+
 ## [1.3.1] - 2026-12-20
 
 ### Improved

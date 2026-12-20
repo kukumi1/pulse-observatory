@@ -149,8 +149,10 @@ async function hydrateMatrix(ns=compareNodes()){
  const token=matGen,family=ui.family,jobs=[];
  for(const {id} of ns){
   const base=`/api/nodes/${id}`;
-  jobs.push(fetchDetail(`${id}:${family}`,`${base}/latency?range=24h&family=${family}&scope=intl&fmt=v2&points=0`,intlStatsCache),
-   obs.fetchSpeedtests(id,family),fetchDetail(id,`${base}/reports`,reportsCache),
+  if(state.intlEnabled){
+   jobs.push(fetchDetail(`${id}:${family}`,`${base}/latency?range=24h&family=${family}&scope=intl&fmt=v2&points=0`,intlStatsCache));
+  }
+  jobs.push(obs.fetchSpeedtests(id,family),fetchDetail(id,`${base}/reports`,reportsCache),
    fetchDetail(id,`${base}/benchmarks`,benchmarksCache));
  }
  await Promise.allSettled(jobs);
@@ -290,6 +292,9 @@ function provinceOpen(open){
  wrap.insertAdjacentHTML('beforeend',`<div class="ov-prov-pop cmp-prov-pop" role="dialog" aria-label="选择省份">${groups.join('')}</div>`);
  ctx.clampOpenPopups();
 }
+function anyCompareCn(ns){
+ return (state.cnDisplayPairs||[]).length>0&&ns.some(n=>n.cn_enabled);
+}
 function deckBody(ns){
  if(!ns.length){
   if(!state.nodes.length)return `<div class="cmp-empty"><h3>${state.loading?'正在加载机器…':'暂未发布机器'}</h3></div>`;
@@ -302,20 +307,20 @@ function deckBody(ns){
    <span class="cmp-chip-info"><a class="cmp-chip-name" href="#node/${n.id}">${esc(n.name)}</a><small>${esc(ctx.displayLocation(n))}${n.price?' · '+esc(ctx.liveText(n.price)):''}</small></span>
    <button type="button" class="cmp-chip-x" data-compare="${n.id}" aria-label="移除 ${esc(n.name)}">×</button></span>`).join('')}
   ${ns.length<5?`<button type="button" class="cmp-chip-add" data-cmp-open>＋ 继续添加 (${5-ns.length})</button>`:''}
- </div>${scopeBar(ns)}`;
+ </div>${anyCompareCn(ns)?scopeBar(ns):''}`;
 }
 function render(){
- const ns=compareNodes(),count=ns.length;
+ const ns=compareNodes(),count=ns.length,hasCn=anyCompareCn(ns);
  selectScope(ns);
  queueMicrotask(()=>{if(active('cmp-body'))hydrate();});
- const rows=ns.map(stats);
+ const rows=hasCn?ns.map(stats):[];
  return `<div class="nhead live-detail-head"><a href="#probe" class="muted">← 返回探针</a><h1>节点对比</h1></div>
  <div class="cmp-page">
   <section class="card live-card cmp-card cmp-deck-card">
    <div class="card-h cmp-card-head">
     <div class="cmp-head-title"><h3>对比节点</h3><span class="cmp-count-badge">${count} / 5</span><small>同一测速点、运营商与时间窗口下的真实横向评测</small></div>
     <div class="cmp-head-actions">
-     ${segment('family','地址族',families)}${segment('range','时间窗口',ranges)}
+     ${hasCn?`${segment('family','地址族',families)}${segment('range','时间窗口',ranges)}`:''}
      <div class="cmp-dd-wrap">
       <button type="button" class="btn ${count?'':'pri'} cmp-picker-btn ${state.cmpOpen?'is-open':''}" id="cmp-add-toggle" data-cmp-toggle aria-expanded="${state.cmpOpen}" aria-haspopup="dialog">${compareLabel(count)}</button>
       ${state.cmpOpen?comparePopover():''}
@@ -324,8 +329,8 @@ function render(){
    </div>
    <div id="cmp-body">${deckBody(ns)}</div>
   </section>
-  <div id="cmp-stat-slot">${count?statCard(rows):''}</div>
-  <div id="cmp-chart-slot">${count?chartCard(rows):''}</div>
+  <div id="cmp-stat-slot">${count&&hasCn?statCard(rows):''}</div>
+  <div id="cmp-chart-slot">${count&&hasCn?chartCard(rows):''}</div>
   <div id="cmp-matrix-slot">${count?matrix(ns):''}</div>
  </div>`;
 }
@@ -346,8 +351,9 @@ function patchChart(rows){
  if(Number.isFinite(hovered)&&rows.length)hover(hovered);
 }
 function patchStatsAndChart(ns){
- const rows=ns.map(stats);
- patchSlot('cmp-stat-slot',ns.length?statCard(rows):'');
+ const hasCn=anyCompareCn(ns);
+ const rows=hasCn?ns.map(stats):[];
+ patchSlot('cmp-stat-slot',ns.length&&hasCn?statCard(rows):'');
  patchChart(rows);
 }
 function patchSelection(refreshDirectory=false){
@@ -900,6 +906,12 @@ function matrix(ns) {
     }
   }
 
+  const hasCn = anyCompareCn(ns);
+  const hasGlobal = hasCn || Boolean(state.intlEnabled);
+  if (!hasGlobal && ui.sec === 'global') {
+    ui.sec = 'all';
+    sec = 'all';
+  }
   if (sec === 'all' || sec === 'specs') specs();
   if (sec === 'all' || sec === 'net') {
     network();
@@ -908,14 +920,18 @@ function matrix(ns) {
   }
   if (sec === 'all' || sec === 'bench') benchmarks();
   if (sec === 'all' || sec === 'ipq') quality();
-  if (sec === 'all' || sec === 'global') {
-    domestic();
-    section('国际延迟与全球云区域');
-    international('intl');
-    international('aws');
+  if (hasGlobal && (sec === 'all' || sec === 'global')) {
+    if (hasCn) domestic();
+    if (state.intlEnabled) {
+      section('国际延迟与全球云区域');
+      international('intl');
+      international('aws');
+    }
   }
 
-  const tabs = {all:'全部', specs:'规格与实时', net:'线路与测速', bench:'跑分', ipq:'解锁与质量', global:'全球延迟'};
+  const tabs = hasGlobal
+    ? {all:'全部', specs:'规格与实时', net:'线路与测速', bench:'跑分', ipq:'解锁与质量', global:'全球延迟'}
+    : {all:'全部', specs:'规格与实时', net:'线路与测速', bench:'跑分', ipq:'解锁与质量'};
   const buttons = Object.entries(tabs).map(([key, label]) =>
     `<button type="button" data-cmp-sec="${key}" class="${sec === key ? 'on' : ''}" aria-pressed="${sec === key}">${label}</button>`);
   const headings = ns.map((n, i) => `<th scope="col" class="cmp-col-head cmp-slot-${i}">

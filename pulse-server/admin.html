@@ -399,17 +399,52 @@
         <section class="panel node-panel latency-panel panel-collapsible" id="cn-display-panel" data-collapse-panel="cn_display">
           <div class="panel-head">
             <div class="panel-head-title" data-panel-toggle="cn_display">
-              <h2>全国三网展示</h2>
-              <p class="muted" id="cn-display-count" aria-live="polite">默认不勾选任何省份（前台默认不主动展示国内三网卡片；后台仍全自动静默检测 31 省与国际节点，供地图、回程路由及访客临时切换查看）。</p>
+              <h2>全国三网延迟</h2>
+              <p class="muted" id="cn-display-count" aria-live="polite">默认不检测、前台不展示。同时勾选下方「检测机器」与「展示省份」后开始采集：已勾选省份支持最快 5 秒高频采集并在前台默认展示，其余全国省份由后台每 60 秒静默采集（前台临时切换任意省份均有数据，不会显示未采集）。</p>
             </div>
             <div class="head-actions">
-              <button id="cn-display-all" class="btn" type="button">全选</button>
-              <button id="cn-display-clear" class="btn" type="button" disabled>清空</button>
+              <select id="cn-display-interval" class="btn" aria-label="已勾选省份探测频率">
+                <option value="5">每 5 秒（秒级高频）</option>
+                <option value="10">每 10 秒（高频）</option>
+                <option value="15">每 15 秒（高频）</option>
+                <option value="30">每 30 秒</option>
+                <option value="60" selected>每 60 秒（标准）</option>
+              </select>
+              <button id="cn-display-all" class="btn" type="button">全选省份</button>
+              <button id="cn-display-clear" class="btn" type="button" disabled>清空省份</button>
               <button type="button" class="btn panel-toggle-btn" data-panel-toggle="cn_display" aria-expanded="true" aria-controls="panel-body-cn_display"><span>收起</span><i class="panel-chevron" aria-hidden="true"></i></button>
             </div>
           </div>
           <div class="panel-body" id="panel-body-cn_display">
-            <div id="cn-display-grid" class="speed-cfg-grid tgt-cn-grid" role="group" aria-label="全国 31 省三网展示勾选"></div>
+            <div class="cn-nodes-box" id="cn-display-nodes-wrap">
+              <div class="ct-nodes-head">
+                <span class="cn-sub-title">检测机器 <small id="cn-nodes-count" class="muted">（已选 0 / 0 台 · 新接入机器默认不勾选）</small></span>
+                <div class="ct-nodes-btns">
+                  <button type="button" class="btn small" data-cn-node-pick="online">仅选在线</button>
+                  <button type="button" class="btn small" data-cn-node-pick="all">全选机器</button>
+                  <button type="button" class="btn small" data-cn-node-pick="none">清空机器</button>
+                </div>
+              </div>
+              <div id="cn-display-node-chips" class="ct-chip-pool" role="group" aria-label="选择参与全国三网检测的机器"></div>
+            </div>
+            <div class="cn-provs-head">
+              <span class="cn-sub-title">默认展示与高频监测省份 <small id="cn-provs-sub" class="muted">（5–30 秒高频模式最多勾选 8 个省，60 秒标准模式可勾选全部 31 省；其余未勾选省份后台自动 60 秒静默采集）</small></span>
+            </div>
+            <div id="cn-display-grid" class="speed-cfg-grid tgt-cn-grid" role="group" aria-label="全国 31 省三网检测与默认展示勾选"></div>
+          </div>
+        </section>
+        <section class="panel node-panel latency-panel intl-latency-panel" id="intl-latency-panel">
+          <div class="panel-head">
+            <div class="panel-head-title">
+              <div class="intl-title-row">
+                <h2>国际节点延迟</h2>
+                <span id="intl-latency-badge" class="tests-count-pill is-idle">已关闭 · 默认不检测</span>
+              </div>
+              <p class="muted" id="intl-latency-desc" aria-live="polite">默认关闭（全部机器不检测国际节点，公开前台隐藏国际延迟视角与单机国际页签）。开启后，所有在线机器将按每 60 秒自动检测全球 61 个 AWS / CDN / 国际锚点并在前台展示。</p>
+            </div>
+            <div class="head-actions">
+              <button id="intl-latency-toggle" class="btn primary" type="button" aria-pressed="false">开启国际延迟检测</button>
+            </div>
           </div>
         </section>
       </section>
@@ -1220,7 +1255,7 @@
           </div>
           <div class="field field-span">
             <div class="tests-cfg-head">
-              <span class="tests-cfg-label">监控测试项目 <small id="edit-tests-count" class="tests-count-pill">全部启用 9 / 9</small></span>
+              <span class="tests-cfg-label">监控测试项目 <small id="edit-tests-count" class="tests-count-pill">全部启用 5 / 5</small></span>
               <div class="ov-seg tests-preset-btns" role="group" aria-label="测试项目快捷预设">
                 <button type="button" class="ov-seg-btn on" data-tests-preset="edit:all" aria-pressed="true">全部测试</button>
                 <button type="button" class="ov-seg-btn" data-tests-preset="edit:nat" aria-pressed="false">NAT / 省流</button>
@@ -1228,43 +1263,13 @@
               </div>
             </div>
             <div class="tests-chk-grid" role="group" aria-label="单机启用的测试项目">
-              <label class="test-chk-item"><input type="checkbox" data-test-chk="edit" data-test-key="latency_cn" checked><span>国内三网延迟</span></label>
-              <label class="test-chk-item"><input type="checkbox" data-test-chk="edit" data-test-key="latency_intl" checked><span>国际节点延迟</span></label>
-              <label class="test-chk-item"><input type="checkbox" data-test-chk="edit" data-test-key="latency_custom" checked><span>自定义延迟任务</span></label>
               <label class="test-chk-item"><input type="checkbox" data-test-chk="edit" data-test-key="route" checked><span>去回程路由追踪</span></label>
-              <label class="test-chk-item"><input type="checkbox" data-test-chk="edit" data-test-key="speedtest" checked><span>单线程三网测速</span></label>
               <label class="test-chk-item"><input type="checkbox" data-test-chk="edit" data-test-key="ipquality" checked><span>IP 质量与解锁</span></label>
               <label class="test-chk-item"><input type="checkbox" data-test-chk="edit" data-test-key="bgp" checked><span>BGP 路由与 RPKI</span></label>
               <label class="test-chk-item"><input type="checkbox" data-test-chk="edit" data-test-key="block" checked><span>IP 封锁检测</span></label>
               <label class="test-chk-item"><input type="checkbox" data-test-chk="edit" data-test-key="benchmark" checked><span>硬件性能跑分</span></label>
             </div>
-            <div id="edit-cn-fast-box" class="cn-fast-box">
-              <div class="cn-fast-row">
-                <select id="edit-cn-scope" aria-label="国内三网探测范围">
-                  <option value="all">三网范围：全国 31 省（93 节点）</option>
-                  <option value="provinces">三网范围：仅测指定省份（省流 / 秒级）</option>
-                </select>
-                <select id="edit-cn-interval" aria-label="国内三网探测频率" disabled>
-                  <option value="60">每 60 秒（标准）</option>
-                  <option value="30">每 30 秒</option>
-                  <option value="15">每 15 秒（高频）</option>
-                  <option value="10">每 10 秒（高频）</option>
-                  <option value="5">每 5 秒（秒级实时）</option>
-                </select>
-              </div>
-              <div id="edit-cn-prov-wrap" class="cn-prov-wrap" hidden>
-                <div class="cn-prov-head">
-                  <span>选择监测省份（秒级模式最多 8 省）</span>
-                  <div class="cn-prov-presets">
-                    <button type="button" class="btn small" data-cn-prov-preset="edit:sc">仅四川</button>
-                    <button type="button" class="btn small" data-cn-prov-preset="edit:cy">川渝</button>
-                    <button type="button" class="btn small" data-cn-prov-preset="edit:bsg">北上广</button>
-                  </div>
-                </div>
-                <div id="edit-cn-prov-grid" class="cn-prov-grid" role="group" aria-label="选择国内三网监测省份"></div>
-              </div>
-              <small id="edit-cn-fast-hint" class="field-hint">默认覆盖全国 31 省三网（每 60 秒）；切换为「仅测指定省份」可开启 5 秒级高频采集并大幅省流。</small>
-            </div>
+            <small class="field-hint">延迟检测（自定义 / 全国三网 / 国际节点）与单线程三网测速已统一收归「延迟任务」与「质量检测」面板按需开启，默认全部不检测。</small>
           </div>
           <section id="edit-flux-section" class="field-span flux-form" hidden>
             <div class="flux-section-head"><h3>转发连接与端口池</h3><span id="edit-flux-status" class="badge neutral"></span></div>
@@ -1584,7 +1589,7 @@
             </div>
             <div class="field field-span">
               <div class="tests-cfg-head">
-                <span class="tests-cfg-label">监控测试项目 <small id="preset-tests-count" class="tests-count-pill">全部启用 9 / 9</small></span>
+                <span class="tests-cfg-label">监控测试项目 <small id="preset-tests-count" class="tests-count-pill">全部启用 5 / 5</small></span>
                 <div class="ov-seg tests-preset-btns" role="group" aria-label="测试项目快捷预设">
                   <button type="button" class="ov-seg-btn on" data-tests-preset="preset:all" aria-pressed="true">全部测试</button>
                   <button type="button" class="ov-seg-btn" data-tests-preset="preset:nat" aria-pressed="false">NAT / 省流</button>
@@ -1592,43 +1597,13 @@
                 </div>
               </div>
               <div class="tests-chk-grid" role="group" aria-label="接入后启用的测试项目">
-                <label class="test-chk-item"><input type="checkbox" data-test-chk="preset" data-test-key="latency_cn" checked><span>国内三网延迟</span></label>
-                <label class="test-chk-item"><input type="checkbox" data-test-chk="preset" data-test-key="latency_intl" checked><span>国际节点延迟</span></label>
-                <label class="test-chk-item"><input type="checkbox" data-test-chk="preset" data-test-key="latency_custom" checked><span>自定义延迟任务</span></label>
                 <label class="test-chk-item"><input type="checkbox" data-test-chk="preset" data-test-key="route" checked><span>去回程路由追踪</span></label>
-                <label class="test-chk-item"><input type="checkbox" data-test-chk="preset" data-test-key="speedtest" checked><span>单线程三网测速</span></label>
                 <label class="test-chk-item"><input type="checkbox" data-test-chk="preset" data-test-key="ipquality" checked><span>IP 质量与解锁</span></label>
                 <label class="test-chk-item"><input type="checkbox" data-test-chk="preset" data-test-key="bgp" checked><span>BGP 路由与 RPKI</span></label>
                 <label class="test-chk-item"><input type="checkbox" data-test-chk="preset" data-test-key="block" checked><span>IP 封锁检测</span></label>
                 <label class="test-chk-item"><input type="checkbox" data-test-chk="preset" data-test-key="benchmark" checked><span>硬件性能跑分</span></label>
               </div>
-              <div id="preset-cn-fast-box" class="cn-fast-box">
-                <div class="cn-fast-row">
-                  <select id="preset-cn-scope" aria-label="国内三网探测范围">
-                    <option value="all">三网范围：全国 31 省（93 节点）</option>
-                    <option value="provinces">三网范围：仅测指定省份（省流 / 秒级）</option>
-                  </select>
-                  <select id="preset-cn-interval" aria-label="国内三网探测频率" disabled>
-                    <option value="60">每 60 秒（标准）</option>
-                    <option value="30">每 30 秒</option>
-                    <option value="15">每 15 秒（高频）</option>
-                    <option value="10">每 10 秒（高频）</option>
-                    <option value="5">每 5 秒（秒级实时）</option>
-                  </select>
-                </div>
-                <div id="preset-cn-prov-wrap" class="cn-prov-wrap" hidden>
-                  <div class="cn-prov-head">
-                    <span>选择监测省份（秒级模式最多 8 省）</span>
-                    <div class="cn-prov-presets">
-                      <button type="button" class="btn small" data-cn-prov-preset="preset:sc">仅四川</button>
-                      <button type="button" class="btn small" data-cn-prov-preset="preset:cy">川渝</button>
-                      <button type="button" class="btn small" data-cn-prov-preset="preset:bsg">北上广</button>
-                    </div>
-                  </div>
-                  <div id="preset-cn-prov-grid" class="cn-prov-grid" role="group" aria-label="选择国内三网监测省份"></div>
-                </div>
-                <small id="preset-cn-fast-hint" class="field-hint">默认覆盖全国 31 省三网（每 60 秒）；切换为「仅测指定省份」可开启 5 秒级高频采集并大幅省流。</small>
-              </div>
+              <small class="field-hint">延迟检测（自定义 / 全国三网 / 国际节点）与单线程三网测速请在接入后前往「延迟任务」与「质量检测」按需勾选，默认全部不检测。</small>
             </div>
           </div>
           <div class="enroll-preset-foot">

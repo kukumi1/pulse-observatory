@@ -323,12 +323,13 @@
   function resolveNodeLines(n, ctx) {
     const tempSite = ctx.state.tempSite || '';
     const cnPairs = Array.isArray(ctx.state.cnDisplayPairs) ? ctx.state.cnDisplayPairs : [];
+    const nodeCnOn = Boolean(n.cn_enabled) && cnPairs.length > 0;
     const fam = (ctx.state.family || 'IPv4').toLowerCase() === 'ipv6' ? 'ipv6' : 'ipv4';
     const customList = Array.isArray(n.network_summary?.custom) ? n.network_summary.custom : [];
-    const hasCn = Boolean(tempSite) || cnPairs.length > 0;
     const useCustom = customList.length > 0 && (
+      !nodeCnOn ||
       km.customMode === 'custom' ||
-      (km.customMode === 'auto' && (n.overview_latency?.mode === 'custom' || !hasCn))
+      (km.customMode === 'auto' && n.overview_latency?.mode === 'custom')
     );
 
     if (useCustom) {
@@ -354,6 +355,7 @@
       });
     }
 
+    if (!nodeCnOn) return [];
     const activePairs = tempSite
       ? ['电信', '联通', '移动'].map(car => ({ region: tempSite, carrier: car, name: `${tempSite}${car}` }))
       : cnPairs.slice(0, 3);
@@ -386,6 +388,9 @@
   }
 
   function isNoIpv6Mode(n, ctx) {
+    const cnPairs = Array.isArray(ctx.state.cnDisplayPairs) ? ctx.state.cnDisplayPairs : [];
+    const nodeCnOn = Boolean(n.cn_enabled) && cnPairs.length > 0;
+    if (!nodeCnOn) return false;
     const fam = (ctx.state.family || 'IPv4').toLowerCase() === 'ipv6' ? 'ipv6' : 'ipv4';
     if (fam !== 'ipv6' || typeof ctx.nodeLacksIpv6 !== 'function' || !ctx.nodeLacksIpv6(n)) return false;
     const customList = Array.isArray(n.network_summary?.custom) ? n.network_summary.custom : [];
@@ -631,6 +636,7 @@
     const tempSite = ctx.state.tempSite || '';
     const cnProvs = Array.isArray(ctx.state.cnDisplayProvinces) ? ctx.state.cnDisplayProvinces : [];
     const cnPairs = Array.isArray(ctx.state.cnDisplayPairs) ? ctx.state.cnDisplayPairs : [];
+    const anyCn = cnPairs.length > 0 && nodes.some(n => n.cn_enabled);
     const provBtnLabel = tempSite
       ? tempSite
       : (cnProvs.length > 1 ? `已选 (${Math.min(3, cnPairs.length)})` : (site || '选择省份'));
@@ -644,11 +650,14 @@
     const resetTop = tempSite
       ? `<div class="spd-pop-top"><button type="button" class="ov-pg-btn spd-all-btn" data-km-pick-prov="">${cnPairs.length ? '★ 恢复后台默认展示' : '× 收起临时省份'}</button></div>`
       : '';
-    const provPop = km.openMenu === 'prov'
+    const provPop = anyCn && km.openMenu === 'prov'
       ? `<div class="ov-prov-pop km-prov-pop" role="dialog" aria-label="选择监控省份">${resetTop}${ctx.provGroups.map(([g, list]) => `<div class="ov-pg-title">${esc(g)}</div><div class="ov-pg-grid">${list.map(p => `<button type="button" class="ov-pg-btn${p === tempSite || (!tempSite && cnProvs.length === 1 && p === site) ? ' on' : ''}" data-km-pick-prov="${esc(p)}">${esc(p)}</button>`).join('')}</div>`).join('')}</div>`
       : '';
 
-    const sortKeys = ['default', 'cpu', 'mem', 'disk', 'load', 'bw', 'traffic', 'rtt', 'loss', 'price', 'name'];
+    const sortKeys = (anyCn || anyCustom)
+      ? ['default', 'cpu', 'mem', 'disk', 'load', 'bw', 'traffic', 'rtt', 'loss', 'price', 'name']
+      : ['default', 'cpu', 'mem', 'disk', 'load', 'bw', 'traffic', 'price', 'name'];
+    if (!sortKeys.includes(km.sort)) km.sort = 'default';
     const sortLabel = km.sort === 'default' ? '默认' : `${SORT_LABELS[km.sort]} ${km.sortDir === 'asc' ? '↑' : '↓'}`;
     const sortPop = km.openMenu === 'sort'
       ? `<div class="km-pop km-sort-pop" role="dialog" aria-label="监控排序">
@@ -657,7 +666,7 @@
         </div>`
       : '';
 
-    const customBtn = anyCustom
+    const customBtn = (anyCustom && anyCn)
       ? `<button type="button" class="km-ctl-btn${km.customMode !== 'cn' ? ' is-active' : ''}" data-km-cycle-custom title="切换延迟脉冲来源：优先自定义任务 / 强制全部显示国内三网">${km.customMode === 'custom' ? '★ 自定义脉冲' : km.customMode === 'auto' ? '★ 智能脉冲' : '三网脉冲'}</button>`
       : '';
 
@@ -677,14 +686,14 @@
         ${regionTabs}
         <div class="km-actions">
           ${customBtn}
-          <div class="km-dd-wrap">
+          ${anyCn ? `<div class="km-dd-wrap">
             <button type="button" class="km-ctl-btn${km.openMenu === 'prov' ? ' is-open' : ''}" data-km-menu="prov" aria-expanded="${km.openMenu === 'prov'}" title="切换国内三网观测省份"><span>📍 ${esc(provBtnLabel)}</span><span aria-hidden="true">▾</span></button>
             ${provPop}
           </div>
           <div class="km-fam-seg" role="group" aria-label="延迟地址族">
             <button type="button" class="${fam === 'IPv4' ? 'on' : ''}" data-km-family="IPv4">v4</button>
             <button type="button" class="${fam === 'IPv6' ? 'on' : ''}" data-km-family="IPv6">v6</button>
-          </div>
+          </div>` : ''}
           <div class="km-dd-wrap">
             <button type="button" class="km-ctl-btn${km.sort !== 'default' ? ' is-active' : ''}${km.openMenu === 'sort' ? ' is-open' : ''}" data-km-menu="sort" aria-expanded="${km.openMenu === 'sort'}"><span aria-hidden="true">⇅</span><span>${esc(sortLabel)}</span></button>
             ${sortPop}

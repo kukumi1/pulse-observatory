@@ -5201,16 +5201,24 @@ def run(path, once):
                 ota_runner.maybe_upgrade(url, ack['agent_upgrade'])
             if ack.get('peer_probes'):
                 peer_runner.run_tasks(url, token, ack['peer_probes'], blocking=once)
-            if cached_cfg.get('targets'):
+            obs_targets = cached_cfg.get('targets') or []
+            if obs_targets:
                 observer.run_if_due(
-                    url, token, cached_cfg['targets'],
+                    url, token, obs_targets,
                     cached_cfg.get('probe_interval', OBS_PROBE_INTERVAL),
                     blocking=once,
                 )
-                if not once:
+            if not once:
+                rcfg_cur = cached_cfg.get('route_config')
+                r_targets = obs_targets
+                if not any(isinstance(t, dict) and t.get('trace_enabled') for t in r_targets):
+                    fb_targets = rcfg_cur.get('trace_targets') if isinstance(rcfg_cur, dict) else None
+                    if isinstance(fb_targets, list) and fb_targets:
+                        r_targets = fb_targets
+                if r_targets:
                     route_runner.run_if_due(
-                        url, token, cached_cfg['targets'],
-                        route_cfg=cached_cfg.get('route_config'),
+                        url, token, r_targets,
+                        route_cfg=rcfg_cur,
                         cached_ips=observer.snapshot_ips(),
                         self_geo=cur_geo,
                     )

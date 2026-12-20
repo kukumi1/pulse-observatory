@@ -47,7 +47,7 @@ function flag(n){
  return liveFlagSvg(r,'live-flag',23,16)||`<span class="live-flag-fallback" aria-label="地区">${liveEsc(r?r.toUpperCase():'⌖')}</span>`;
 }
 const DEFAULT_SITE_BRAND={site_name:'心率跳动',deck_enabled:true,deck_title:'实时脉冲',deck_tag1:'自建节点',deck_tag2:'网络探针',deck_bubble:'仅供参考'};
-const state={nodes:[],loading:true,error:'',updated:null,siteBrand:{...DEFAULT_SITE_BRAND},cnDisplay:[],cnDisplayPairs:[],cnDisplayProvinces:[],tempSite:'',q:'',location:'',group:'',status:'',sort:'default',sortDir:'asc',serverSort:{mode:'auto',by:'group_region',dir:'asc'},family:'IPv4',window:'全天',site:'',scope:'国内',compare:[],cmpOpen:false,cmpQ:'',cmpLoc:'',cmpGroup:'',origin:'',carrier:'',dest:'',destFamily:'IPv4',relays:[],relayFamily:{},routeMode:'顺序串联',view:'table',homeView:'probe',manual:[],manualSaved:false,drag:null,tab:'概览',detailPickerOpen:false,detailPickerQuery:'',openMenu:'',openKpi:''};
+const state={nodes:[],loading:true,error:'',updated:null,siteBrand:{...DEFAULT_SITE_BRAND},cnDisplay:[],cnDisplayPairs:[],cnDisplayProvinces:[],intlEnabled:false,tempSite:'',q:'',location:'',group:'',status:'',sort:'default',sortDir:'asc',serverSort:{mode:'auto',by:'group_region',dir:'asc'},family:'IPv4',window:'全天',site:'',scope:'国内',compare:[],cmpOpen:false,cmpQ:'',cmpLoc:'',cmpGroup:'',origin:'',carrier:'',dest:'',destFamily:'IPv4',relays:[],relayFamily:{},routeMode:'顺序串联',view:'table',homeView:'probe',manual:[],manualSaved:false,drag:null,tab:'概览',detailPickerOpen:false,detailPickerQuery:'',openMenu:'',openKpi:''};
 function parseCnDisplayItem(item){
  if(typeof item!=='string')return null;
  for(const car of ['电信','联通','移动']){
@@ -723,6 +723,7 @@ function routeToneClass(label){
  return 'is-std';
 }
 function carrierCell(n,carrier){
+ if(!n.cn_enabled)return `<span class="uncollected" title="该机器未在延迟任务中启用全国三网检测">未启用</span>`;
  const fam=state.family.toLowerCase(), win=state.window==='晚高峰'?'peak':'all';
  const slot=n.network_summary?.cn?.[state.site]?.[carrier]?.[fam];
  if(!slot)return fam==='ipv6'&&nodeLacksIpv6(n)?noIpv6Cell():unknown();
@@ -734,6 +735,7 @@ function carrierCell(n,carrier){
  return `<div class="live-tri"><strong class="${loss?'is-loss':''}">${ms.toFixed(1)} ms</strong>${loss?`<small class="loss-note">失败 ${fr.toFixed(1)}%</small>`:''}${routeBtn}</div>`;
 }
 function intlSummaryCell(n){
+ if(!state.intlEnabled)return '';
  const fam=state.family.toLowerCase(), intl=n.network_summary?.intl;
  if(!intl)return fam==='ipv6'&&nodeLacksIpv6(n)?noIpv6Cell():unknown();
  const entries=Object.entries(intl).map(([reg,fams])=>[reg,fams?.[fam]]).filter(([,v])=>v&&typeof v.median_ms==='number');
@@ -743,8 +745,18 @@ function intlSummaryCell(n){
 function nodeCustomList(n){
  return Array.isArray(n?.network_summary?.custom)?n.network_summary.custom:[];
 }
+function hasAnyCnActive(){
+ return state.cnDisplayPairs.length>0&&state.nodes.some(n=>n.cn_enabled);
+}
 function hasAnyCustomTasks(){
  return state.nodes.some(n=>nodeCustomList(n).length>0);
+}
+function activeHomeScopes(){
+ const opts=[];
+ if(hasAnyCnActive())opts.push('国内');
+ if(state.intlEnabled)opts.push('国际');
+ if(hasAnyCustomTasks())opts.push('自定义');
+ return opts;
 }
 function customTaskColorMap(){
  const map=new Map(), seen=[];
@@ -1053,6 +1065,7 @@ function formatCardPriceHtml(raw){
  return `<strong>${liveEsc(s)}</strong>`;
 }
 function cardCnBody(n){
+ if(!n.cn_enabled)return `<div class="lc-empty-box">未启用全国三网检测</div>`;
  const fam=state.family.toLowerCase(), win=state.window==='晚高峰'?'peak':'all';
  const pairs=state.tempSite
   ?['电信','联通','移动'].map(c=>({name:`${state.tempSite}${c}`,region:state.tempSite,carrier:c}))
@@ -1083,7 +1096,7 @@ function cardCnBody(n){
    :`<span class="lc-route-pill is-empty">待测</span>`;
   return `<div class="lc-tri-box${loss?' is-loss':''}" title="${liveEsc(titleTxt)}"><div class="lc-tri-top"><span>${liveEsc(label)}</span><em class="lc-tri-loss${loss?' is-loss':''}">${liveEsc(lossTxt||'—')}</em></div><div class="lc-tri-val${loss?' is-loss':''}${ms===null?' is-na':''}">${liveEsc(formatCardMs(ms))}</div>${cardSparkSvg(slot?.spark,loss)}<div class="lc-tri-route">${rHtml}</div></div>`;
  }).join('');
- const fastNote=(hasSiteData&&Number(n.cn_probe_interval)>0&&Number(n.cn_probe_interval)<60)?` · ${n.cn_probe_interval}s 实时`:'';
+ const fastNote=(!state.tempSite&&hasSiteData&&Number(n.cn_probe_interval)>0&&Number(n.cn_probe_interval)<60)?` · ${n.cn_probe_interval}s 实时`:'';
  const siteLegend=state.tempSite||(!multiProv?pairs[0].region:'已选三网');
  const legend=`ms · ${siteLegend}${fastNote}${anyLoss?' · 红字 = 丢包 ≥ 1%':''}`;
  return `<div class="lc-tri-grid is-c${Math.min(3,pairs.length)}">${boxes}</div><div class="lc-tri-legend">${liveEsc(legend)}</div>`;
@@ -1122,7 +1135,8 @@ function cardCustomBody(n){
 function renderNodeCard(n,idx,total,gripHtml){
  const hwSpec=`${shortCpuSpec(n)} · ${shortMemSpec(n)} · ${shortDiskSpec(n)}`;
  const briefRes=[n.hardware?.vcpu?`${n.hardware.vcpu}C`:'',shortMemSpec(n)!=='—'?shortMemSpec(n):'',shortDiskSpec(n)!=='—'?shortDiskSpec(n):''].filter(Boolean).join(' · ');
- const bodyHtml=state.scope==='自定义'?cardCustomBody(n):state.scope==='国际'?cardIntlBody(n):cardCnBody(n);
+ const scopeOpts=activeHomeScopes();
+ const bodyHtml=!scopeOpts.length?'':(state.scope==='自定义'?cardCustomBody(n):state.scope==='国际'?cardIntlBody(n):cardCnBody(n));
  const bodyWrap=bodyHtml?`<div class="lc-body">${bodyHtml}</div>`:'';
  const blkHtml=blockPillsHtml(n,true);
  const fallbackTag=n.group_name?`<span class="lc-meta-pill">${liveEsc(n.group_name)}</span>`:(n.provider?`<span class="lc-meta-pill">${liveEsc(n.provider)}</span>`:'');
@@ -1134,13 +1148,26 @@ function listRows(rows){
  if(state.view==='card'){
   return `<div class="lu-card-grid lc-card-grid ${state.sort==='manual'?'sort-card-stack':''}">${rows.map((n,i)=>renderNodeCard(n,i,rows.length,grip(n,i,rows.length))).join('')}</div>`;
  }
- const showCnCols=state.scope==='国内'&&Boolean(state.site);
- const netHeads=state.scope==='国内'
-  ?(showCnCols?`${sortTh('电信','ct')}${sortTh('联通','cu')}${sortTh('移动','cm')}`:'')
-  :state.scope==='自定义'
-  ?`<th>自定义延迟任务</th>`
-  :`<th>国际延迟</th>`;
- return `<div class="lu-table"><div class="live-scroll scrollx"><table class="tbl live-table"><thead><tr>${sortTh('商家 / 机型','name')}${sortTh('地区','location')}${netHeads}${sortTh('价格','price')}<th>CPU</th><th>内存</th><th>硬盘</th><th>操作</th></tr></thead><tbody>${rows.map((n,i)=>`<tr data-row-id="${n.id}"><td><div class="lu-node-cell">${linkNode(n)}${blockPillsHtml(n,true)}</div></td><td><span class="lu-place">${liveEsc(displayLocation(n))}</span></td>${state.scope==='国内'?(showCnCols?`<td data-lat-cell="ct">${carrierCell(n,'电信')}</td><td data-lat-cell="cu">${carrierCell(n,'联通')}</td><td data-lat-cell="cm">${carrierCell(n,'移动')}</td>`:''):state.scope==='自定义'?`<td class="live-custom-td" data-lat-cell="custom">${customSummaryCell(n)}</td>`:`<td data-lat-cell="intl">${intlSummaryCell(n)}</td>`}<td class="lu-price"><div class="lu-price-cell"><span>${liveEsc(liveText(n.price))}</span></div></td><td class="live-hw-cpu">${liveEsc(shortCpuSpec(n))}</td><td class="live-hw-num">${liveEsc(shortMemSpec(n))}</td><td class="live-hw-num">${liveEsc(shortDiskSpec(n))}</td><td><div class="lu-row-actions">${grip(n,i,rows.length)}${pick(n)}</div></td></tr>`).join('')}</tbody></table></div></div>`;
+ const scopeOpts=activeHomeScopes();
+ const hasLatencyCols=scopeOpts.length>0;
+ const showCnCols=hasLatencyCols&&state.scope==='国内'&&Boolean(state.site);
+ const netHeads=!hasLatencyCols
+  ?''
+  :(state.scope==='国内'
+   ?(showCnCols?`${sortTh('电信','ct')}${sortTh('联通','cu')}${sortTh('移动','cm')}`:'')
+   :state.scope==='自定义'
+   ?`<th>自定义延迟任务</th>`
+   :`<th>国际延迟</th>`);
+ return `<div class="lu-table"><div class="live-scroll scrollx"><table class="tbl live-table"><thead><tr>${sortTh('商家 / 机型','name')}${sortTh('地区','location')}${netHeads}${sortTh('价格','price')}<th>CPU</th><th>内存</th><th>硬盘</th><th>操作</th></tr></thead><tbody>${rows.map((n,i)=>{
+  const latCells=!hasLatencyCols
+   ?''
+   :(state.scope==='国内'
+    ?(showCnCols?`<td data-lat-cell="ct">${carrierCell(n,'电信')}</td><td data-lat-cell="cu">${carrierCell(n,'联通')}</td><td data-lat-cell="cm">${carrierCell(n,'移动')}</td>`:'')
+    :state.scope==='自定义'
+    ?`<td class="live-custom-td" data-lat-cell="custom">${customSummaryCell(n)}</td>`
+    :`<td data-lat-cell="intl">${intlSummaryCell(n)}</td>`);
+  return `<tr data-row-id="${n.id}"><td><div class="lu-node-cell">${linkNode(n)}${blockPillsHtml(n,true)}</div></td><td><span class="lu-place">${liveEsc(displayLocation(n))}</span></td>${latCells}<td class="lu-price"><div class="lu-price-cell"><span>${liveEsc(liveText(n.price))}</span></div></td><td class="live-hw-cpu">${liveEsc(shortCpuSpec(n))}</td><td class="live-hw-num">${liveEsc(shortMemSpec(n))}</td><td class="live-hw-num">${liveEsc(shortDiskSpec(n))}</td><td><div class="lu-row-actions">${grip(n,i,rows.length)}${pick(n)}</div></td></tr>`;
+ }).join('')}</tbody></table></div></div>`;
 }
 function quickSites(){
  const qs=state.cnDisplayProvinces.slice(0,4);
@@ -1161,7 +1188,11 @@ function serverSortBadgeText(){
  return '后台·'+(SERVER_SORT_BY_LABELS[s.by]||'分组/地区');
 }
 function sortMenuHtml(){
- const autoSorts=[['best','最低延迟'],['ct','电信'],['cu','联通'],['cm','移动'],['name','名称'],['location','地区'],['price','价格']];
+ const cnActive=hasAnyCnActive();
+ if(!cnActive&&['best','ct','cu','cm'].includes(state.sort))state.sort='default';
+ const autoSorts=cnActive
+  ?[['best','最低延迟'],['ct','电信'],['cu','联通'],['cm','移动'],['name','名称'],['location','地区'],['price','价格']]
+  :[['name','名称'],['location','地区'],['price','价格']];
  const isDefault=state.sort==='default', isManual=state.sort==='manual', isAuto=!isDefault&&!isManual;
  const btnText=isDefault?'默认排序':isManual?'手动排序':`${LIVE_SORT_LABELS[state.sort]||'自动排序'} ${state.sortDir==='desc'?'↓':'↑'}`;
  const pop=state.openMenu==='sort'
@@ -1351,10 +1382,12 @@ function renderProbePage(){
  }
  const cs=publishedPlaces(),countries=publishedCountries(),groups=publishedGroups(),rows=filtered();
  const cities=cs.filter(p=>p.level!=='country').map(p=>[p.key,p.label]);
- const anyCustom=hasAnyCustomTasks();
- if(state.scope==='自定义'&&!anyCustom)state.scope='国内';
- const scopeOpts=anyCustom?['国内','国际','自定义']:['国内','国际'];
- live$('probe-directory').innerHTML=`${clusterOverviewStrip()}${cs.length?`<div class="lu-citybar"><span class="lu-small-label">已发布地点</span><div class="lu-cities">${cs.map(c=>`<button type="button" class="lu-city ${state.location===c.key?'on':''}" data-map-location="${liveEsc(c.key)}"><b>${liveEsc(c.label)}</b><small>${c.count} 台</small></button>`).join('')}</div></div>`:''}<section class="card lu-directory"><div class="live-directory-head"><div class="lu-directory-heading"><div class="lu-dir-title"><h2>节点列表</h2><span id="live-count">显示 ${rows.length} 台</span><span class="muted tiny" id="live-updated">${state.updated?'更新于 '+liveEsc(state.updated.toLocaleTimeString()):'等待读取'}</span><button type="button" class="home-icon-btn" id="live-refresh" title="刷新列表" aria-label="刷新列表">↻</button></div><div class="home-head-ctls">${sortMenuHtml()}${filterMenuHtml(countries,groups,cities)}${viewMenuHtml()}</div></div><div class="lu-search-row"><label class="lu-search"><span>⌕</span><input id="live-search" class="field" type="search" value="${liveEsc(state.q)}" placeholder="搜索商家、节点、国家、分组或规格" aria-label="搜索节点"></label>${quickTaxonomyBar(countries,groups)}</div><div class="lu-toolbar"><div class="lu-viewpoint"><span class="lu-small-label">测速点</span>${seg('scope',scopeOpts)}${state.scope==='国内'?quickSites():''}${state.scope!=='自定义'?`${seg('family',['IPv4','IPv6'])}${seg('window',['全天','晚高峰'])}`:''}</div></div></div>${state.error?`<div class="live-error-bar" role="alert"><span>${liveEsc(state.error)}${state.updated?'，当前保留上次读取记录，稍后将自动重试。':''}</span><button type="button" class="btn sm" id="live-error-retry">立即重试</button></div>`:''}${state.sort==='manual'?'<div class="live-drag-bar"><span>当前为个人手动排序（仅保存在本机）：拖动 <strong>⠿</strong> 或点击 <strong>↑ ↓</strong> 调整顺序。</span><button type="button" class="btn sm" data-reset-manual>恢复默认顺序</button></div>':''}<div id="live-list">${listRows(rows)}</div><div class="lu-list-foot">显示 ${rows.length} / ${state.nodes.length} 台已发布机器</div></section>${state.compare.length?`<div class="live-compare-dock"><b>已选 ${state.compare.length} / 5 台</b><button type="button" class="btn sm" id="clear-compare">清空</button><a class="btn pri" href="#compare">查看对比 →</a></div>`:''}`;
+ const scopeOpts=activeHomeScopes();
+ if(scopeOpts.length&&!scopeOpts.includes(state.scope))state.scope=scopeOpts[0];
+ const toolbarHtml=scopeOpts.length
+  ?`<div class="lu-toolbar"><div class="lu-viewpoint"><span class="lu-small-label">测速点</span>${scopeOpts.length>1?seg('scope',scopeOpts):''}${state.scope==='国内'?quickSites():''}${state.scope!=='自定义'?`${seg('family',['IPv4','IPv6'])}${state.scope==='国内'?seg('window',['全天','晚高峰']):''}`:''}</div></div>`
+  :'';
+ live$('probe-directory').innerHTML=`${clusterOverviewStrip()}${cs.length?`<div class="lu-citybar"><span class="lu-small-label">已发布地点</span><div class="lu-cities">${cs.map(c=>`<button type="button" class="lu-city ${state.location===c.key?'on':''}" data-map-location="${liveEsc(c.key)}"><b>${liveEsc(c.label)}</b><small>${c.count} 台</small></button>`).join('')}</div></div>`:''}<section class="card lu-directory"><div class="live-directory-head"><div class="lu-directory-heading"><div class="lu-dir-title"><h2>节点列表</h2><span id="live-count">显示 ${rows.length} 台</span><span class="muted tiny" id="live-updated">${state.updated?'更新于 '+liveEsc(state.updated.toLocaleTimeString()):'等待读取'}</span><button type="button" class="home-icon-btn" id="live-refresh" title="刷新列表" aria-label="刷新列表">↻</button></div><div class="home-head-ctls">${sortMenuHtml()}${filterMenuHtml(countries,groups,cities)}${viewMenuHtml()}</div></div><div class="lu-search-row"><label class="lu-search"><span>⌕</span><input id="live-search" class="field" type="search" value="${liveEsc(state.q)}" placeholder="搜索商家、节点、国家、分组或规格" aria-label="搜索节点"></label>${quickTaxonomyBar(countries,groups)}</div>${toolbarHtml}</div>${state.error?`<div class="live-error-bar" role="alert"><span>${liveEsc(state.error)}${state.updated?'，当前保留上次读取记录，稍后将自动重试。':''}</span><button type="button" class="btn sm" id="live-error-retry">立即重试</button></div>`:''}${state.sort==='manual'?'<div class="live-drag-bar"><span>当前为个人手动排序（仅保存在本机）：拖动 <strong>⠿</strong> 或点击 <strong>↑ ↓</strong> 调整顺序。</span><button type="button" class="btn sm" data-reset-manual>恢复默认顺序</button></div>':''}<div id="live-list">${listRows(rows)}</div><div class="lu-list-foot">显示 ${rows.length} / ${state.nodes.length} 台已发布机器</div></section>${state.compare.length?`<div class="live-compare-dock"><b>已选 ${state.compare.length} / 5 台</b><button type="button" class="btn sm" id="clear-compare">清空</button><a class="btn pri" href="#compare">查看对比 →</a></div>`:''}`;
 }
 const tabs=['概览','规格','延迟','测速','国际','路由','BGP','IP 质量','性能'];
 const kv=(k,v)=>`<div class="live-kv"><small>${k}</small><b>${liveEsc(v)}</b></div>`;
@@ -2092,6 +2125,8 @@ function setDetailPicker(open){
 function detailPage(n){
  const backHref=state.homeView==='monitor'?'#monitor':'#probe', backLbl=state.homeView==='monitor'?'← 返回监控':'← 返回探针';
  if(!n)return card('节点详情',empty(state.loading?'正在读取节点…':'该节点未发布或已下架'),`<a class="btn" href="${backHref}">${backLbl}</a>`);
+ const visibleTabs=tabs.filter(t=>t!=='国际'||state.intlEnabled);
+ if(!visibleTabs.includes(state.tab))state.tab='概览';
  const tab=state.tab;
  const facts=`<div class="live-kvs">${kv('机器名称',n.name)}${kv('商家',liveText(n.provider))}${kv('地区',displayLocation(n))}${kv('CPU',shortCpuSpec(n))}${kv('内存',shortMemSpec(n))}${kv('硬盘',shortDiskSpec(n))}${kv('价格',liveText(n.price))}</div>`;
  const missing=(title,desc)=>card(title,`<div class="live-unavailable"><span>⌁</span><h3>${title} · 未采集</h3><p>${liveEsc(desc)}</p></div>`);
@@ -2105,7 +2140,7 @@ function detailPage(n){
  const obsPane=kind=>`<div id="live-obs-pane" data-obs-node="${n.id}" data-obs-kind="${kind}"><p class="muted">正在读取实测数据…</p></div>`;
  const contents={BGP:()=>reportPane('bgp'),'IP 质量':()=>renderBlockCard(n)+reportPane('ipquality'),概览:overview,规格:()=>card('套餐与规格',facts)+inventoryCard(n),延迟:()=>obsPane('latency'),测速:()=>obsPane('speed'),国际:()=>obsPane('intl'),路由:()=>obsPane('routes'),性能:()=>perfLoadSection(n)+renderBenchCard(n.id)};
  const descriptions={};
- return `<div class="nhead live-detail-head"><div class="detail-top-bar"><a href="${backHref}" class="muted detail-back-link">${backLbl}</a>${detailNodeSwitcher(n)}</div><div class="live-node-title">${flag(n)}<h1>${liveEsc(n.name)}</h1>${badge(n)}${blockPillsHtml(n,false)}</div><p>${liveEsc(liveText(n.provider))} · ${liveEsc(displayLocation(n))} · ${liveEsc(liveText(n.price))}</p><div class="flex">${pick(n)}<a href="#network" class="btn sm">组网计算器</a></div><div class="tabs live-tabs" role="tablist">${tabs.map(t=>`<button class="${tab===t?'on':''}" type="button" role="tab" aria-selected="${tab===t}" data-detail-tab="${t}">${t}</button>`).join('')}</div></div>${contents[tab]?contents[tab]():missing(tab,descriptions[tab]||'此项未采集。')}`;
+ return `<div class="nhead live-detail-head"><div class="detail-top-bar"><a href="${backHref}" class="muted detail-back-link">${backLbl}</a>${detailNodeSwitcher(n)}</div><div class="live-node-title">${flag(n)}<h1>${liveEsc(n.name)}</h1>${badge(n)}${blockPillsHtml(n,false)}</div><p>${liveEsc(liveText(n.provider))} · ${liveEsc(displayLocation(n))} · ${liveEsc(liveText(n.price))}</p><div class="flex">${pick(n)}<a href="#network" class="btn sm">组网计算器</a></div><div class="tabs live-tabs" role="tablist">${visibleTabs.map(t=>`<button class="${tab===t?'on':''}" type="button" role="tab" aria-selected="${tab===t}" data-detail-tab="${t}">${t}</button>`).join('')}</div></div>${contents[tab]?contents[tab]():missing(tab,descriptions[tab]||'此项未采集。')}`;
 }
 function networkCtx(){
  return {
@@ -2141,6 +2176,7 @@ async function fillObsPane(force=false){
   box.innerHTML=window.LiveObs.renderCnLatencyBox(id,hasCustom,customCnt,nodeLacksIpv6(n),n);
   window.LiveObs.syncSliderDom();
   clampOpenPopups();
+  if(mode==='none')return;
   if(mode==='custom'){
    await window.LiveObs.fetchLatency(id,window.LiveObs.obs.latRange,'ipv4',false,false,'custom');
   }else{
@@ -2174,6 +2210,7 @@ async function fillOverviewLatency(nodeId){
  const cardEl=live$('ov-lat-card');if(!cardEl||!window.LiveObs)return;
  const n0=nodeById(nodeId);
  const view=window.LiveObs.resolveOverviewView(n0);
+ if(view.mode==='none')return;
  if(view.mode==='custom'){
   await window.LiveObs.fetchLatency(nodeId,'24h','ipv4',false,false,'custom');
  }else{
@@ -2396,7 +2433,7 @@ function patchProbeRowLatencyDom(n){
   if(td){const nh=intlSummaryCell(n);if(td.innerHTML!==nh)td.innerHTML=nh;}
  }
 }
-function ingestNodes(data){if(!Array.isArray(data.nodes))throw Error('节点响应格式异常');if(data.site&&typeof data.site==='object')applySiteBranding(data.site);if('cn_display' in data)applyCnDisplay(data.cn_display);if(data.node_sort&&typeof data.node_sort==='object')state.serverSort={mode:data.node_sort.mode==='manual'?'manual':'auto',by:typeof data.node_sort.by==='string'?data.node_sort.by:'group_region',dir:data.node_sort.dir==='desc'?'desc':'asc'};const prevById=new Map(state.nodes.map(n=>[n.id,n]));const ids=new Set();state.nodes=data.nodes.filter(n=>n&&Number.isSafeInteger(n.id)&&n.id>0&&typeof n.name==='string'&&typeof n.location==='string'&&!ids.has(n.id)&&ids.add(n.id)).map(n=>{const prev=prevById.get(n.id);let metrics=cleanMetrics(n.metrics),metricsAt=stamp(n.metrics_at),probe=cleanProbe(n.management_probe),probeAt=stamp(n.management_probe_at),lastSeen=typeof n.last_seen==='number'?n.last_seen:null,status=['online','offline','pending'].includes(n.status)?n.status:'pending',traffic=n.traffic_summary&&typeof n.traffic_summary==='object'?n.traffic_summary:null,uptime=nonnegative(n.uptime_seconds),quota=cleanTrafficQuota(n.traffic_quota);if(prev&&prev.metrics_at!==null&&(metricsAt===null||prev.metrics_at>metricsAt)){metrics=prev.metrics;metricsAt=prev.metrics_at;if(prev.last_seen!==null&&(lastSeen===null||prev.last_seen>lastSeen)){lastSeen=prev.last_seen;status=prev.status;if(prev.uptime_seconds!==null)uptime=prev.uptime_seconds;}if(prev.traffic_summary)traffic=prev.traffic_summary;if(prev.traffic_quota)quota=prev.traffic_quota;}if(prev&&prev.management_probe_at!==null&&(probeAt===null||prev.management_probe_at>probeAt)){probe=prev.management_probe;probeAt=prev.management_probe_at;}const built={id:n.id,name:n.name,provider:typeof n.provider==='string'?n.provider:'',group_name:typeof n.group_name==='string'?n.group_name.trim():'',sort_order:Number.isSafeInteger(n.sort_order)?n.sort_order:0,location:n.location,specs:typeof n.specs==='string'?n.specs:'',price:typeof n.price==='string'?n.price:'',os:typeof n.os==='string'?n.os.trim().slice(0,40):'',uptime_seconds:uptime,last_seen:lastSeen,ipv6_configured:typeof n.ipv6_configured==='boolean'?n.ipv6_configured:null,ipv6_egress:typeof n.ipv6_egress==='boolean'?n.ipv6_egress:null,status,metrics,metrics_at:metricsAt,management_probe:probe,management_probe_at:probeAt,hardware:cleanHardware(n.hardware),geo:cleanGeo(n.geo),reports_summary:n.reports_summary&&typeof n.reports_summary==='object'?n.reports_summary:null,network_summary:n.network_summary&&typeof n.network_summary==='object'?n.network_summary:null,traffic_summary:traffic,traffic_quota:quota,block_summary:cleanBlockSummary(n.block_summary),overview_latency:cleanOverviewLatency(n.overview_latency),cn_probe_interval:Number.isInteger(n.cn_probe_interval)&&n.cn_probe_interval>0?n.cn_probe_interval:60};if(prev?.last_live_latency)applyLiveLatencyDelta(built,prev.last_live_latency);built.last_live_latency=prev?.last_live_latency||null;return built;});const valid=new Set(state.nodes.map(n=>n.id));window.LiveObs?.pruneDeletedNodes(valid);state.manual=state.manualSaved?[...new Set([...state.manual.filter(id=>valid.has(id)),...valid])]:[...valid];const prevCmpLen=state.compare.length;state.compare=state.compare.filter(id=>valid.has(id));if(state.compare.length!==prevCmpLen)saveLivePrefs();state.relays=state.relays.filter(id=>valid.has(id));if(state.dest&&!valid.has(Number(state.dest)))state.dest='';if(state.cmpGroup&&!state.nodes.some(n=>n.group_name===state.cmpGroup))state.cmpGroup='';if(state.cmpLoc&&!state.nodes.some(n=>liveMatchLocation(n,state.cmpLoc)))state.cmpLoc='';if(state.group&&!state.nodes.some(n=>n.group_name===state.group))state.group='';if(state.location&&!state.nodes.some(n=>liveMatchLocation(n,state.location)))state.location='';if(!globePose.initialFit&&publishedPlaces().length)centerPublished();}
+function ingestNodes(data){if(!Array.isArray(data.nodes))throw Error('节点响应格式异常');if(data.site&&typeof data.site==='object')applySiteBranding(data.site);if('cn_display' in data)applyCnDisplay(data.cn_display);if('intl_enabled' in data)state.intlEnabled=Boolean(data.intl_enabled);if(data.node_sort&&typeof data.node_sort==='object')state.serverSort={mode:data.node_sort.mode==='manual'?'manual':'auto',by:typeof data.node_sort.by==='string'?data.node_sort.by:'group_region',dir:data.node_sort.dir==='desc'?'desc':'asc'};const prevById=new Map(state.nodes.map(n=>[n.id,n]));const ids=new Set();state.nodes=data.nodes.filter(n=>n&&Number.isSafeInteger(n.id)&&n.id>0&&typeof n.name==='string'&&typeof n.location==='string'&&!ids.has(n.id)&&ids.add(n.id)).map(n=>{const prev=prevById.get(n.id);let metrics=cleanMetrics(n.metrics),metricsAt=stamp(n.metrics_at),probe=cleanProbe(n.management_probe),probeAt=stamp(n.management_probe_at),lastSeen=typeof n.last_seen==='number'?n.last_seen:null,status=['online','offline','pending'].includes(n.status)?n.status:'pending',traffic=n.traffic_summary&&typeof n.traffic_summary==='object'?n.traffic_summary:null,uptime=nonnegative(n.uptime_seconds),quota=cleanTrafficQuota(n.traffic_quota);if(prev&&prev.metrics_at!==null&&(metricsAt===null||prev.metrics_at>metricsAt)){metrics=prev.metrics;metricsAt=prev.metrics_at;if(prev.last_seen!==null&&(lastSeen===null||prev.last_seen>lastSeen)){lastSeen=prev.last_seen;status=prev.status;if(prev.uptime_seconds!==null)uptime=prev.uptime_seconds;}if(prev.traffic_summary)traffic=prev.traffic_summary;if(prev.traffic_quota)quota=prev.traffic_quota;}if(prev&&prev.management_probe_at!==null&&(probeAt===null||prev.management_probe_at>probeAt)){probe=prev.management_probe;probeAt=prev.management_probe_at;}const cnOn='cn_enabled' in n?Boolean(n.cn_enabled):state.cnDisplayPairs.length>0;const built={id:n.id,name:n.name,provider:typeof n.provider==='string'?n.provider:'',group_name:typeof n.group_name==='string'?n.group_name.trim():'',sort_order:Number.isSafeInteger(n.sort_order)?n.sort_order:0,location:n.location,specs:typeof n.specs==='string'?n.specs:'',price:typeof n.price==='string'?n.price:'',os:typeof n.os==='string'?n.os.trim().slice(0,40):'',uptime_seconds:uptime,last_seen:lastSeen,ipv6_configured:typeof n.ipv6_configured==='boolean'?n.ipv6_configured:null,ipv6_egress:typeof n.ipv6_egress==='boolean'?n.ipv6_egress:null,status,metrics,metrics_at:metricsAt,management_probe:probe,management_probe_at:probeAt,hardware:cleanHardware(n.hardware),geo:cleanGeo(n.geo),reports_summary:n.reports_summary&&typeof n.reports_summary==='object'?n.reports_summary:null,network_summary:n.network_summary&&typeof n.network_summary==='object'?n.network_summary:null,traffic_summary:traffic,traffic_quota:quota,block_summary:cleanBlockSummary(n.block_summary),overview_latency:cleanOverviewLatency(n.overview_latency),cn_enabled:cnOn,cn_probe_interval:cnOn&&Number.isInteger(n.cn_probe_interval)&&n.cn_probe_interval>0?n.cn_probe_interval:60};if(prev?.last_live_latency)applyLiveLatencyDelta(built,prev.last_live_latency);built.last_live_latency=prev?.last_live_latency||null;return built;});const valid=new Set(state.nodes.map(n=>n.id));window.LiveObs?.pruneDeletedNodes(valid);state.manual=state.manualSaved?[...new Set([...state.manual.filter(id=>valid.has(id)),...valid])]:[...valid];const prevCmpLen=state.compare.length;state.compare=state.compare.filter(id=>valid.has(id));if(state.compare.length!==prevCmpLen)saveLivePrefs();state.relays=state.relays.filter(id=>valid.has(id));if(state.dest&&!valid.has(Number(state.dest)))state.dest='';if(state.cmpGroup&&!state.nodes.some(n=>n.group_name===state.cmpGroup))state.cmpGroup='';if(state.cmpLoc&&!state.nodes.some(n=>liveMatchLocation(n,state.cmpLoc)))state.cmpLoc='';if(state.group&&!state.nodes.some(n=>n.group_name===state.group))state.group='';if(state.location&&!state.nodes.some(n=>liveMatchLocation(n,state.location)))state.location='';if(!globePose.initialFit&&publishedPlaces().length)centerPublished();}
 const NODES_SNAP_KEY='pulse.live.snap.v1';
 function saveNodesSnap(data){try{localStorage.setItem(NODES_SNAP_KEY,JSON.stringify({t:Date.now(),d:data}));}catch{}}
 function loadNodesSnap(){try{const s=JSON.parse(localStorage.getItem(NODES_SNAP_KEY)||'null');if(!s||typeof s.t!=='number'||!s.d||Date.now()-s.t>6*3600e3)return false;ingestNodes(s.d);if(!state.nodes.length)return false;state.updated=new Date(s.t);state.loading=false;return true;}catch{state.nodes=[];return false;}}
@@ -2455,6 +2492,7 @@ function patchOverviewLatency(n){
  const tpl=document.createElement('template');
  tpl.innerHTML=obs.renderOverviewLatencyCard(n,state.site,state.family,state.window);
  const next=tpl.content.firstElementChild;
+ if(!next){card.remove();return;}
  card.dataset.ovMode=next.dataset.ovMode;
  card.className=next.className;
  card.replaceChildren(...next.childNodes);
@@ -2462,15 +2500,34 @@ function patchOverviewLatency(n){
 function applyLiveSnapshot(data){
   if(!Array.isArray(data?.nodes))return;
   const cnDispChanged=('cn_display' in data)&&applyCnDisplay(data.cn_display);
+  let intlChanged=false;
+  if('intl_enabled' in data&&Boolean(data.intl_enabled)!==state.intlEnabled){
+   state.intlEnabled=Boolean(data.intl_enabled);
+   intlChanged=true;
+  }
   const byId=new Map(state.nodes.map(n=>[n.id,n]));
   if(data.nodes.length!==byId.size||data.nodes.some(x=>!byId.has(x?.id))){
    refresh(true);
    return;
   }
-  let statusChanged=cnDispChanged;
+  let statusChanged=cnDispChanged||intlChanged;
+  let latConfigChanged=cnDispChanged||intlChanged;
   const latChangedNodes=[];
   for(const u of data.nodes){
    const n=byId.get(u.id);
+   if('cn_enabled' in u){
+    const nextCnOn=Boolean(u.cn_enabled);
+    if(nextCnOn!==n.cn_enabled){
+     n.cn_enabled=nextCnOn;
+     latConfigChanged=true;
+     statusChanged=true;
+    }
+    const nextIv=nextCnOn&&Number.isInteger(u.cn_probe_interval)&&u.cn_probe_interval>0?u.cn_probe_interval:60;
+    if(nextIv!==n.cn_probe_interval){
+     n.cn_probe_interval=nextIv;
+     latConfigChanged=true;
+    }
+   }
    if(typeof u.last_seen==='number'||u.last_seen===null)n.last_seen=u.last_seen;
    if(['online','offline','pending'].includes(u.status)&&u.status!==n.status){n.status=u.status;statusChanged=true;}
    if(typeof u.ipv6_configured==='boolean'||u.ipv6_configured===null)n.ipv6_configured=u.ipv6_configured;
@@ -2491,6 +2548,10 @@ function applyLiveSnapshot(data){
   silentFailCount=0;
   if(state.error){state.error='';document.querySelector('.live-error-bar')?.remove();}
   const rt=routeFromHash();
+  if(latConfigChanged&&!isTypingField()&&!state.openMenu){
+   render();
+   return;
+  }
   if(rt.view==='probe'){
    patchClusterOverviewStrip();
    patchProbeDeck();

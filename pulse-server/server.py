@@ -209,10 +209,10 @@ from speed_catalog import (
     validate_speed_batch, validate_speed_config,
 )
 from traffic_ledger import (
-    CN_INTERVAL_CHOICES, CN_PROVINCES, TRAFFIC_LEDGER_SCHEMA,
-    apply_cycle_reset_offset, apply_cycle_used_target, build_ledger_traffic_summaries,
-    effective_cn_interval, ensure_traffic_columns_and_backfill,
-    evaluate_quotas_batch, filter_targets_for_node_tests,
+    CN_INTERVAL_CHOICES, CN_PROVINCES, MAX_FAST_CN_PROVINCES, TRAFFIC_LEDGER_SCHEMA,
+    apply_cycle_reset_offset, apply_cycle_used_target, build_agent_observation_targets,
+    build_ledger_traffic_summaries, ensure_traffic_columns_and_backfill,
+    evaluate_quotas_batch,
     parse_tests_config, parse_traffic_config, query_daily_traffic_ledger,
     compute_traffic_delta, accrue_traffic_delta, flush_accrued_traffic, calc_billed_bytes,
     record_heartbeat_traffic, serialize_tests_config, serialize_traffic_config,
@@ -230,62 +230,162 @@ TOKEN_RE = re.compile(r'[A-Za-z0-9_-]{43}\Z')
 ADMIN_USER_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{2,31}\Z')
 
 CN_DISPLAY_SETTING_KEY = 'cn_latency_display'
+INTL_LATENCY_SETTING_KEY = 'intl_latency_config'
 CN_DISPLAY_CARRIERS: tuple[str, ...] = ('电信', '联通', '移动')
 ALL_CN_DISPLAY_ITEMS: tuple[str, ...] = tuple(
     f'{prov}{car}' for prov in CN_PROVINCES for car in CN_DISPLAY_CARRIERS
 )
 CN_DISPLAY_ORDER: dict[str, int] = {name: idx for idx, name in enumerate(ALL_CN_DISPLAY_ITEMS)}
+CN_ITEM_PROVINCE: dict[str, str] = {
+    f'{prov}{car}': prov for prov in CN_PROVINCES for car in CN_DISPLAY_CARRIERS
+}
 
 
 def load_cn_latency_display(c: sqlite3.Connection) -> dict[str, object]:
-    """Load global CN 3-carrier display selection (default empty = display none unless checked)."""
+    """Load unified CN 3-carrier task & display configuration (default all-empty = zero probing & zero display)."""
+    default_cfg: dict[str, object] = {'items': [], 'node_ids': [], 'interval_sec': 60}
     row = c.execute(
         'SELECT value FROM app_settings WHERE key=?',
         (CN_DISPLAY_SETTING_KEY,),
     ).fetchone()
     if not row:
-        return {'items': []}
+        return default_cfg
     try:
         raw = json.loads(row['value'])
     except (ValueError, TypeError):
-        return {'items': []}
-    if not isinstance(raw, dict) or not isinstance(raw.get('items'), list):
-        return {'items': []}
-    seen: set[str] = set()
+        return default_cfg
+    if not isinstance(raw, dict):
+        return default_cfg
+
     items: list[str] = []
-    for x in raw['items']:
-        if isinstance(x, str) and x in CN_DISPLAY_ORDER and x not in seen:
-            seen.add(x)
-            items.append(x)
-    items.sort(key=lambda n: CN_DISPLAY_ORDER[n])
-    return {'items': items}
+    if isinstance(raw.get('items'), list):
+        seen: set[str] = set()
+        for x in raw['items']:
+            if isinstance(x, str) and x in CN_DISPLAY_ORDER and x not in seen:
+                seen.add(x)
+                items.append(x)
+        items.sort(key=lambda n: CN_DISPLAY_ORDER[n])
+
+    node_ids: list[int] = []
+    if isinstance(raw.get('node_ids'), list) and raw['node_ids']:
+        existing_nids = {int(r[0]) for r in c.execute('SELECT id FROM nodes').fetchall()}
+        seen_n: set[int] = set()
+        for nid in raw['node_ids']:
+            if type(nid) is int and nid in existing_nids and nid not in seen_n:
+                seen_n.add(nid)
+                node_ids.append(nid)
+        node_ids.sort()
+
+    raw_iv = raw.get('interval_sec', 60)
+    iv = raw_iv if (type(raw_iv) is int and raw_iv in CN_INTERVAL_CHOICES) else 60
+    provs = {CN_ITEM_PROVINCE[it] for it in items if it in CN_ITEM_PROVINCE}
+    if iv < 60 and len(provs) > MAX_FAST_CN_PROVINCES:
+        iv = 60
+
+    return {'items': items, 'node_ids': node_ids, 'interval_sec': iv}
 
 
-def validate_cn_latency_display(body: object) -> dict[str, object]:
-    """Validate admin-submitted global CN 3-carrier display selection."""
+def validate_cn_latency_display(
+    c: sqlite3.Connection,
+    body: object,
+    existing: dict[str, object] | None = None,
+) -> dict[str, object]:
+    """Validate admin-submitted unified CN 3-carrier task & display configuration."""
     if not isinstance(body, dict):
-        raise ValueError('全国三网展示配置格式错误')
-    raw_items = body.get('items')
-    if not isinstance(raw_items, list) or len(raw_items) > len(ALL_CN_DISPLAY_ITEMS):
-        raise ValueError(f'全国三网展示项须为数组（最多 {len(ALL_CN_DISPLAY_ITEMS)} 项）')
-    seen: set[str] = set()
-    items: list[str] = []
-    for x in raw_items:
-        if not isinstance(x, str) or x not in CN_DISPLAY_ORDER:
-            raise ValueError(f'不支持的国内三网展示项：{x}')
-        if x not in seen:
-            seen.add(x)
-            items.append(x)
-    items.sort(key=lambda n: CN_DISPLAY_ORDER[n])
-    return {'items': items}
+        raise ValueError('全国三网延迟配置格式错误')
+    if not any(k in body for k in ('items', 'node_ids', 'interval_sec')):
+        raise ValueError('全国三网延迟配置缺少有效字段')
+    base = existing if isinstance(existing, dict) else load_cn_latency_display(c)
+
+    if 'items' in body:
+        raw_items = body.get('items')
+        if not isinstance(raw_items, list) or len(raw_items) > len(ALL_CN_DISPLAY_ITEMS):
+            raise ValueError(f'全国三网选项须为数组（最多 {len(ALL_CN_DISPLAY_ITEMS)} 项）')
+        seen: set[str] = set()
+        items: list[str] = []
+        for x in raw_items:
+            if not isinstance(x, str) or x not in CN_DISPLAY_ORDER:
+                raise ValueError(f'不支持的国内三网项：{x}')
+            if x not in seen:
+                seen.add(x)
+                items.append(x)
+        items.sort(key=lambda n: CN_DISPLAY_ORDER[n])
+    else:
+        items = list(base.get('items') or [])  # type: ignore[arg-type]
+
+    if 'node_ids' in body:
+        raw_nids = body.get('node_ids')
+        if not isinstance(raw_nids, list) or len(raw_nids) > 1000:
+            raise ValueError('检测机器列表格式错误')
+        existing_nids = {int(r[0]) for r in c.execute('SELECT id FROM nodes').fetchall()}
+        seen_n: set[int] = set()
+        node_ids: list[int] = []
+        for x in raw_nids:
+            if type(x) is not int or x <= 0:
+                raise ValueError('检测机器 ID 须为正整数')
+            if x not in existing_nids:
+                raise ValueError(f'所选检测机器不存在（#{x}）')
+            if x not in seen_n:
+                seen_n.add(x)
+                node_ids.append(x)
+        node_ids.sort()
+    else:
+        node_ids = list(base.get('node_ids') or [])  # type: ignore[arg-type]
+
+    if 'interval_sec' in body:
+        iv = body.get('interval_sec')
+        if type(iv) is not int or iv not in CN_INTERVAL_CHOICES:
+            raise ValueError('三网探测频率仅支持 5 / 10 / 15 / 30 / 60 秒')
+    else:
+        iv = int(base.get('interval_sec') or 60)  # type: ignore[arg-type]
+
+    provs = {CN_ITEM_PROVINCE[it] for it in items if it in CN_ITEM_PROVINCE}
+    if iv < 60 and len(provs) > MAX_FAST_CN_PROVINCES:
+        raise ValueError(
+            f'秒级高频模式（5–30 秒）最多同时勾选 {MAX_FAST_CN_PROVINCES} 个省份（其余全国省份仍由后台每 60 秒自动静默检测）；如需默认展示更多省份请将频率设为每 60 秒'
+        )
+    return {'items': items, 'node_ids': node_ids, 'interval_sec': iv}
 
 
 def save_cn_latency_display(c: sqlite3.Connection, cfg: dict[str, object]) -> None:
-    """Persist global CN 3-carrier display selection into app_settings."""
+    """Persist unified CN 3-carrier task & display configuration into app_settings."""
     c.execute(
         'INSERT INTO app_settings(key,value) VALUES(?,?) '
         'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
         (CN_DISPLAY_SETTING_KEY, json.dumps(cfg, ensure_ascii=False, separators=(',', ':'))),
+    )
+
+
+def load_intl_latency_config(c: sqlite3.Connection) -> dict[str, bool]:
+    """Load global international latency master toggle (default False = disabled)."""
+    row = c.execute(
+        'SELECT value FROM app_settings WHERE key=?',
+        (INTL_LATENCY_SETTING_KEY,),
+    ).fetchone()
+    if not row:
+        return {'enabled': False}
+    try:
+        raw = json.loads(row['value'])
+    except (ValueError, TypeError):
+        return {'enabled': False}
+    if isinstance(raw, dict) and isinstance(raw.get('enabled'), bool):
+        return {'enabled': bool(raw['enabled'])}
+    return {'enabled': False}
+
+
+def validate_intl_latency_config(body: object) -> dict[str, bool]:
+    """Validate admin-submitted international latency master toggle."""
+    if not isinstance(body, dict) or type(body.get('enabled')) is not bool:
+        raise ValueError('国际节点延迟开关格式错误（enabled 须为布尔值）')
+    return {'enabled': bool(body['enabled'])}
+
+
+def save_intl_latency_config(c: sqlite3.Connection, cfg: dict[str, bool]) -> None:
+    """Persist global international latency master toggle into app_settings."""
+    c.execute(
+        'INSERT INTO app_settings(key,value) VALUES(?,?) '
+        'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+        (INTL_LATENCY_SETTING_KEY, json.dumps(cfg, ensure_ascii=False, separators=(',', ':'))),
     )
 PW_UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ'
 PW_LOWER = 'abcdefghijkmnopqrstuvwxyz'
@@ -399,7 +499,10 @@ BUCKET_SECONDS = 300
 OBS_BUCKET_SECONDS = 60
 HISTORY_SECONDS = 90 * 86400
 
-_NON_NODE_AUDIT_ACTIONS = frozenset({'target_create', 'target_edit', 'target_delete'}) | MCP_NON_NODE_AUDIT_ACTIONS
+_NON_NODE_AUDIT_ACTIONS = frozenset({
+    'target_create', 'target_edit', 'target_delete',
+    'cn_latency_display_save', 'intl_latency_config_save',
+}) | MCP_NON_NODE_AUDIT_ACTIONS
 
 
 def _ensure_audit_columns(c: sqlite3.Connection) -> None:
@@ -1611,12 +1714,14 @@ class PulseServer(ThreadingHTTPServer):
         icfg=load_ipq_config(c)
         rcfg=load_route_config(c)
         bcfg=load_block_config(c)
+        cn_cfg=load_cn_latency_display(c)
+        intl_cfg=load_intl_latency_config(c)
         ota_row=c.execute("SELECT value FROM app_settings WHERE key='agent.ota_global_trigger'").fetchone()
         global_ota_ts=int(ota_row['value']) if (ota_row and str(ota_row['value']).isdigit()) else 0
-        return targets, scfg, icfg, rcfg, bcfg, global_ota_ts
+        return targets, scfg, icfg, rcfg, bcfg, cn_cfg, intl_cfg, global_ota_ts
 
     def _heartbeat_config(self, row, quota, settings):
-        targets, scfg, icfg, rcfg, bcfg, global_ota_ts = settings
+        targets, scfg, icfg, rcfg, bcfg, cn_cfg, intl_cfg, global_ota_ts = settings
         node_tests_cfg = parse_tests_config(row['tests_config_json'])
         is_quota_exhausted = bool(quota and quota['exhausted'])
         with self.live_lock:
@@ -1650,20 +1755,37 @@ class PulseServer(ThreadingHTTPServer):
             }
             block_cfg={'enabled':False,'interval':int(bcfg.get('interval', BLOCK_DEFAULT_INTERVAL)),'trigger_at':0,'last_run_at':node_last_runs['block'],'stagger_sec':stagger_sec,'targets_v4':[],'targets_v6':[]}
         else:
-            targets = filter_targets_for_node_tests(targets, node_tests_cfg)
-            any_lat_on = bool(node_tests_cfg['latency_cn'] or node_tests_cfg['latency_intl'] or node_tests_cfg['latency_custom'])
-            speed_on = bool(node_tests_cfg['speedtest'])
+            raw_cn_trace_targets = [
+                {
+                    'id': t['id'],
+                    'category': t['category'],
+                    'region': t['region'],
+                    'carrier': t['carrier'],
+                    'host': t['host'],
+                    'port': t['port'],
+                    'trace_enabled': bool(t['trace_enabled']),
+                }
+                for t in targets
+                if t.get('category') == 'cn' and t.get('trace_enabled')
+            ]
+            targets = build_agent_observation_targets(
+                targets,
+                node_id=int(row['id']),
+                cn_cfg=cn_cfg,
+                intl_enabled=bool(intl_cfg.get('enabled')),
+            )
+            any_lat_on = True
             ipq_on = bool(node_tests_cfg['ipquality'])
             bench_on = bool(node_tests_cfg['benchmark'])
             bgp_on = bool(node_tests_cfg['bgp'])
             route_on = bool(node_tests_cfg['route'])
             block_on = bool(node_tests_cfg['block'])
-            speed_targets = speed_targets_payload(scfg['targets']) if speed_on else []
+            speed_targets = speed_targets_payload(scfg['targets'])
             speed_cfg={
-                'enabled': is_https and scfg['enabled'] and speed_on and bool(speed_targets),
+                'enabled': is_https and scfg['enabled'] and bool(speed_targets),
                 'interval': scfg['interval'],
                 'duration': SPEED_DURATION,
-                'trigger_at': trigger_at if speed_on else 0,
+                'trigger_at': trigger_at,
                 'last_run_at': node_last_runs['speedtest'],
                 'stagger_sec': stagger_sec,
                 'targets': speed_targets,
@@ -1704,6 +1826,9 @@ class PulseServer(ThreadingHTTPServer):
                 'stagger_sec': stagger_sec,
                 'trigger_filter': route_trigger_filter if route_on else {},
             }
+            if route_on and (bool(rcfg['enabled']) or route_trigger_at > 0):
+                if raw_cn_trace_targets and not any(t.get('trace_enabled') for t in targets):
+                    route_cfg['trace_targets'] = raw_cn_trace_targets
             bt_v4, bt_v6 = block_targets_for_agent(bcfg) if block_on else ([], [])
             block_cfg={
                 'enabled': bool(bcfg.get('enabled', True)) and block_on,
@@ -1787,7 +1912,12 @@ class PulseServer(ThreadingHTTPServer):
         admin = channel == 'admin'
         with self.connection() as c:
             rows, _, traffic, quotas, latencies = self._node_snapshot(c, admin=admin)
-            cn_disp = None if admin else load_cn_latency_display(c)['items']
+            cn_cfg = None if admin else load_cn_latency_display(c)
+            intl_cfg = None if admin else load_intl_latency_config(c)
+        cn_disp = cn_cfg['items'] if cn_cfg else []
+        cn_node_set = set(cn_cfg['node_ids']) if cn_cfg else set()
+        cn_iv_val = int(cn_cfg['interval_sec']) if cn_cfg else 60
+        intl_on = bool(intl_cfg['enabled']) if intl_cfg else False
         now = int(time.time())
         today = datetime.datetime.fromtimestamp(now, BEIJING_TZ).date()
         items = []
@@ -1821,6 +1951,10 @@ class PulseServer(ThreadingHTTPServer):
                 if row['metrics_at'] is not None and any(rate is not None for rate in rates):
                     item['bw_point'] = [row['metrics_at'], *rates]
             else:
+                cn_on = bool(cn_disp) and (nid in cn_node_set)
+                item['cn_enabled'] = cn_on
+                if cn_on and cn_iv_val < 60:
+                    item['cn_probe_interval'] = cn_iv_val
                 if quota := public_traffic_quota(quotas.get(nid), today):
                     item['traffic_quota'] = quota
                 if nid in latencies:
@@ -1831,6 +1965,7 @@ class PulseServer(ThreadingHTTPServer):
             payload['latest_agent_version'] = self.latest_agent_version
         else:
             payload['cn_display'] = cn_disp
+            payload['intl_enabled'] = intl_on
         return payload
 
     def start_warmup(self) -> None:
@@ -3391,7 +3526,7 @@ def _resolve_ipv6_egress(row) -> bool | None:
     return None
 
 
-def node_json(row, admin=False, report_summary=None, network_summary=None, traffic_summary=None, block_summary=None, latest_agent_version='', traffic_quota=None, flux_info=None):
+def node_json(row, admin=False, report_summary=None, network_summary=None, traffic_summary=None, block_summary=None, latest_agent_version='', traffic_quota=None, flux_info=None, *, cn_enabled=False, cn_probe_interval=60):
     keys = ['id','name','provider','location','specs','price','last_seen','ipv6_configured']
     obj = {k:row[k] for k in keys}
     row_keys = row.keys()
@@ -3411,7 +3546,6 @@ def node_json(row, admin=False, report_summary=None, network_summary=None, traff
         ov_lat_raw = None
     obj['overview_latency'] = parse_overview_latency(ov_lat_raw)
     ts_cfg = parse_tests_config(row['tests_config_json'] if 'tests_config_json' in row_keys else None)
-    cn_iv = effective_cn_interval(ts_cfg)
     if not admin:
         obj['hardware']=hardware
         obj['geo']=geo
@@ -3422,7 +3556,8 @@ def node_json(row, admin=False, report_summary=None, network_summary=None, traff
         if report_summary: obj['reports_summary']=report_summary
         if network_summary: obj['network_summary']=network_summary
         if traffic_quota: obj['traffic_quota']=traffic_quota
-        if cn_iv < 60: obj['cn_probe_interval']=cn_iv
+        obj['cn_enabled']=bool(cn_enabled)
+        if cn_enabled and cn_probe_interval < 60: obj['cn_probe_interval']=int(cn_probe_interval)
     if traffic_summary: obj['traffic_summary']=traffic_summary
     if block_summary: obj['block_summary']=block_summary
     if admin:
@@ -4649,9 +4784,32 @@ class Handler(BaseHTTPRequestHandler):
                 net_summaries=self.server.get_network_summaries(c,pub_ids) if rows else {}
                 block_summaries=query_block_summaries(c,pub_ids,public=True) if rows else {}
                 site_cfg=load_site_branding(c)
-                cn_disp=load_cn_latency_display(c)['items']
+                cn_cfg=load_cn_latency_display(c)
+                intl_cfg=load_intl_latency_config(c)
+            cn_disp=cn_cfg['items']
+            cn_node_set=set(cn_cfg['node_ids'])
+            cn_iv_val=int(cn_cfg['interval_sec'])
+            intl_on=bool(intl_cfg['enabled'])
             today_bj=datetime.datetime.fromtimestamp(now_epoch, datetime.timezone(datetime.timedelta(hours=8))).date()
-            payload={'nodes':[node_json(r,report_summary=summaries.get(r['id']),network_summary=net_summaries.get(r['id']),traffic_summary=traffic_summaries.get(r['id']),block_summary=block_summaries.get(r['id']),traffic_quota=public_traffic_quota(quotas_raw.get(r['id']),today_bj)) for r in rows],'node_sort':sort_cfg,'site':site_cfg,'cn_display':cn_disp}
+            payload={
+                'nodes':[
+                    node_json(
+                        r,
+                        report_summary=summaries.get(r['id']),
+                        network_summary=net_summaries.get(r['id']),
+                        traffic_summary=traffic_summaries.get(r['id']),
+                        block_summary=block_summaries.get(r['id']),
+                        traffic_quota=public_traffic_quota(quotas_raw.get(r['id']),today_bj),
+                        cn_enabled=bool(cn_disp) and (r['id'] in cn_node_set),
+                        cn_probe_interval=cn_iv_val,
+                    )
+                    for r in rows
+                ],
+                'node_sort':sort_cfg,
+                'site':site_cfg,
+                'cn_display':cn_disp,
+                'intl_enabled':intl_on,
+            }
             raw_bytes=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode('utf-8')
             gz_bytes=gzip.compress(raw_bytes,compresslevel=5) if len(raw_bytes)>1400 else None
             etag=_weak_etag(raw_bytes)
@@ -5072,7 +5230,10 @@ class Handler(BaseHTTPRequestHandler):
                 c.execute('BEGIN IMMEDIATE')
                 row=c.execute('SELECT id,published,tests_config_json FROM nodes WHERE agent_hash=?',(agent,)).fetchone()
                 if not row: raise Problem(401,'此机器的凭据无效或已撤销')
-                node_cn_iv=effective_cn_interval(parse_tests_config(row['tests_config_json']))
+                cn_cfg=load_cn_latency_display(c)
+                cn_fast_iv=int(cn_cfg['interval_sec'])
+                cn_fast_active=bool(cn_cfg['items']) and (int(row['id']) in set(cn_cfg['node_ids'])) and cn_fast_iv<60
+                cn_fast_items=set(cn_cfg['items']) if cn_fast_active else set()
                 valid={r['id']:dict(r) for r in c.execute(
                     'SELECT t.id,t.name,t.category,t.region,t.carrier,t.trace_enabled,t.protocol,t.interval_sec '
                     'FROM observation_targets t WHERE t.enabled=1 '
@@ -5091,7 +5252,7 @@ class Handler(BaseHTTPRequestHandler):
                     if cat=='custom':
                         eff_iv=int(tgt.get('interval_sec') or 60)
                     elif cat=='cn':
-                        eff_iv=node_cn_iv
+                        eff_iv=cn_fast_iv if (cn_fast_active and f"{tgt.get('region') or ''}{tgt.get('carrier') or ''}" in cn_fast_items) else 60
                     else:
                         eff_iv=60
                     if eff_iv<=5:
@@ -5188,8 +5349,17 @@ class Handler(BaseHTTPRequestHandler):
                     if in_live: next_snap['intl']=in_live
                     if next_snap:
                         self.server.live_latencies[row['id']]=next_snap
+                    cached_sum = self.server.network_summary_cache
+                    node_sum = (cached_sum[3].get(row['id']) or {}) if cached_sum else None
+                    need_immediate = bool(
+                        node_sum is not None and (
+                            (cn_live and not node_sum.get('cn'))
+                            or (in_live and not node_sum.get('intl'))
+                            or (ct_live and not node_sum.get('custom'))
+                        )
+                    )
             if stored_samples or traces:
-                self.server.bump_obs_version()
+                self.server.bump_obs_version(invalidate=bool(stored_samples and need_immediate))
                 if stored_samples and row['published']:
                     self.server.sse.emit('public', 'latency', {
                         'node_id': row['id'], 'at': now, 'live_latency': next_snap,
@@ -5582,22 +5752,47 @@ class Handler(BaseHTTPRequestHandler):
                         cfg=load_cn_latency_display(c)
                     return self.reply(200,{
                         'items': cfg['items'],
+                        'node_ids': cfg['node_ids'],
+                        'interval_sec': cfg['interval_sec'],
+                        'max_fast_provinces': MAX_FAST_CN_PROVINCES,
                         'provinces': list(CN_PROVINCES),
                         'carriers': list(CN_DISPLAY_CARRIERS),
                     })
                 if method=='POST':
                     body=self.body()
-                    try: cfg=validate_cn_latency_display(body)
+                    with self.server.connection() as c:
+                        c.execute('BEGIN IMMEDIATE')
+                        existing_cfg=load_cn_latency_display(c)
+                        try: cfg=validate_cn_latency_display(c, body, existing=existing_cfg)
+                        except ValueError as e: raise Problem(400,str(e)) from None
+                        save_cn_latency_display(c,cfg)
+                        audit(c,'cn_latency_display_save')
+                    self.server.targets_changed()
+                    return self.reply(200,{
+                        'ok': True,
+                        'items': cfg['items'],
+                        'node_ids': cfg['node_ids'],
+                        'interval_sec': cfg['interval_sec'],
+                    })
+            if path=='/api/admin/latency/intl-config':
+                if method=='GET':
+                    with self.server.connection() as c:
+                        cfg=load_intl_latency_config(c)
+                        intl_cnt=c.execute("SELECT count(*) FROM observation_targets WHERE category='intl' AND enabled=1").fetchone()[0]
+                    return self.reply(200,{
+                        'enabled': cfg['enabled'],
+                        'target_count': int(intl_cnt),
+                    })
+                if method=='POST':
+                    body=self.body()
+                    try: cfg=validate_intl_latency_config(body)
                     except ValueError as e: raise Problem(400,str(e)) from None
                     with self.server.connection() as c:
                         c.execute('BEGIN IMMEDIATE')
-                        save_cn_latency_display(c,cfg)
-                        audit(c,'cn_latency_display_save')
-                    with self.server.live_lock:
-                        self.server.public_nodes_cache = None
-                        self.server.public_live_cache = None
-                    self.server.settings_changed()
-                    return self.reply(200,{'ok':True,'items':cfg['items']})
+                        save_intl_latency_config(c,cfg)
+                        audit(c,'intl_latency_config_save',detail='开启' if cfg['enabled'] else '关闭')
+                    self.server.targets_changed()
+                    return self.reply(200,{'ok':True,'enabled':cfg['enabled']})
             if path=='/api/admin/targets':
                 if method=='GET':
                     with self.server.connection() as c:
@@ -6512,7 +6707,11 @@ class Handler(BaseHTTPRequestHandler):
                         c.execute('DELETE FROM flux_manual_unlinks WHERE pulse_node_id=?', (i,))
                         c.execute('DELETE FROM flux_pending_tickets WHERE pulse_node_id=?', (i,))
                         c.execute('DELETE FROM flux_ssh_deployments WHERE pulse_node_id=?', (i,))
+                        cn_cur = load_cn_latency_display(c)
                         c.execute('DELETE FROM nodes WHERE id=?',(i,))
+                        if i in set(cn_cur['node_ids']):
+                            cn_cur['node_ids'] = [x for x in cn_cur['node_ids'] if x != i]
+                            save_cn_latency_display(c, cn_cur)
                         with self.server.live_lock:
                             self.server.live_telemetry.pop(i,None)
                             self.server.live_latencies.pop(i,None)
