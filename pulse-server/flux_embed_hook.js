@@ -8,6 +8,98 @@
   if (window.__pulseFluxEmbedHookInstalled) return;
   window.__pulseFluxEmbedHookInstalled = true;
 
+  const ALLOWED_EMBED_TABS = new Set(['routes', 'singbox', 'subscriptions', 'traffic-audit', 'console']);
+  const LEGACY_VIEW_REDIRECTS = {
+    nodes: 'nodes',
+    dashboard: 'overview',
+    notifications: 'system',
+    alerts: 'system',
+    audit: 'audit',
+    account: 'account',
+  };
+  const DEFAULT_EMBED_BRAND = '心率跳动 · CONTROL PANEL';
+
+  function resolveAdminHashFromLocation() {
+    try {
+      const wanted = (new URLSearchParams(window.location.search || '').get('tab') || '').trim().toLowerCase();
+      if (ALLOWED_EMBED_TABS.has(wanted)) return 'fl-' + wanted;
+      if (Object.prototype.hasOwnProperty.call(LEGACY_VIEW_REDIRECTS, wanted)) {
+        return LEGACY_VIEW_REDIRECTS[wanted];
+      }
+      const rawPath = (window.location.pathname || '').replace(/^\/fl\/?/, '').replace(/^\/+|\/+$/g, '');
+      const seg = (rawPath.split('/')[0] || '').trim().toLowerCase();
+      if (ALLOWED_EMBED_TABS.has(seg)) return 'fl-' + seg;
+      if (Object.prototype.hasOwnProperty.call(LEGACY_VIEW_REDIRECTS, seg)) {
+        return LEGACY_VIEW_REDIRECTS[seg];
+      }
+    } catch {
+      /* ignore malformed URL */
+    }
+    return 'fl-routes';
+  }
+
+  // 0a. Prevent direct top-level browser access to /fl/* from exposing the legacy standalone shell.
+  let isFramed = false;
+  try {
+    isFramed = window.self !== window.top;
+  } catch {
+    isFramed = true;
+  }
+  if (!isFramed && !window.__pulseAllowStandaloneTest) {
+    try {
+      window.location.replace('/admin#' + resolveAdminHashFromLocation());
+    } catch {
+      /* ignore navigation error */
+    }
+    return;
+  }
+
+  // 0b. Self-heal stripped ?embed=1 query parameters (e.g. misconfigured external Nginx/panel proxy)
+  // synchronously before the SPA module bundle evaluates URLSearchParams(window.location.search).
+  try {
+    const curUrl = new URL(window.location.href);
+    let mutated = false;
+    if (curUrl.searchParams.get('embed') !== '1') {
+      curUrl.searchParams.set('embed', '1');
+      mutated = true;
+    }
+    if (!curUrl.searchParams.get('brand')) {
+      curUrl.searchParams.set('brand', DEFAULT_EMBED_BRAND);
+      mutated = true;
+    }
+    if (mutated && window.parent && window.parent !== window) {
+      try {
+        if (window.parent.location.origin === window.location.origin) {
+          const parentHash = (window.parent.location.hash || '').replace(/^#/, '');
+          if (!curUrl.searchParams.get('tab') && parentHash.startsWith('fl-')) {
+            const inferredTab = parentHash.slice(3);
+            if (ALLOWED_EMBED_TABS.has(inferredTab)) {
+              curUrl.searchParams.set('tab', inferredTab);
+            }
+          }
+          const parentTheme = window.parent.document?.documentElement?.dataset?.theme;
+          if (!curUrl.searchParams.get('theme') && (parentTheme === 'light' || parentTheme === 'dark')) {
+            curUrl.searchParams.set('theme', parentTheme);
+          }
+        }
+      } catch {
+        /* ignore cross-frame read failure */
+      }
+    }
+    if (mutated) {
+      window.history.replaceState(
+        window.history.state,
+        '',
+        curUrl.pathname + curUrl.search + curUrl.hash
+      );
+    }
+  } catch {
+    /* ignore URL normalization error */
+  }
+  if (typeof document !== 'undefined' && (!document.title || document.title.toLowerCase() === 'fluxlite')) {
+    document.title = '心率跳动 · 控制台';
+  }
+
   const TOMBSTONE_TTL_MS = 120000;
   const STATE_POLL_MS = 800;
   const REACT_POLL_THROTTLE_MS = 250;

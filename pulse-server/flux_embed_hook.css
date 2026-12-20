@@ -1,6 +1,15 @@
 /* Pulse Observatory — Same-origin UX enhancements for embedded /fl/ routes workspace.
  * Strict CSP & React 19 safe: zero DOM child mutations, zero inline style attributes. */
 
+/* Physical shell-less safeguard: never allow legacy standalone sidebar, mascot, or topbar inside /fl/. */
+.app > aside.sidebar#main-navigation,
+.app > .sidebar-scrim,
+.app > .main > header.topbar,
+.auth-page > .auth-top,
+.auth-page > .auth-footer {
+  display: none !important;
+}
+
 @keyframes pulse-flux-spin {
   to {
     transform: rotate(360deg);

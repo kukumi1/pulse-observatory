@@ -1641,7 +1641,7 @@ c.commit();c.close()`,path.join(dir,'test.sqlite3'),String(id),String(nowSec)]);
    const btnCard=doc.querySelector('.route-card[data-test-rid="1"] button[data-act-apply="1"]');
    const cardAfter=win.getComputedStyle(btnCard,'::after').content;
    win.__setView('list');
-   return hasCss && hasJs && win.__pulseFluxEmbedHookInstalled===true &&
+   return hasCss && hasJs && doc.title==='心率跳动 · 控制台' && win.__pulseFluxEmbedHookInstalled===true &&
     btnCard.dataset.pulseApplyState==='synced' && btnCard.dataset.pulseLabel==='重下发' && cardAfter.includes('重下发') &&
     doc.querySelectorAll('[style]').length===0 && document.querySelectorAll('[style]').length===0;
   })()`),'Embedded /fl/ must inject hook assets and render quiet secondary 重下发 state without inline styles');
@@ -1706,7 +1706,18 @@ c.commit();c.close()`,path.join(dir,'test.sqlite3'),String(id),String(nowSec)]);
     btn?.dataset.pulseLabel==='重新同步' && document.querySelector('#notice').textContent.includes('realm port bind failed') &&
     doc.querySelectorAll('[style]').length===0 && document.querySelectorAll('[style]').length===0;
   })()`));
-  console.log('PASS embedded /fl/ instant delete, dual-tombstone anti-resurrection, save-auto-apply & 4-state UX');
+
+  // 5. Stripped ?embed=1 inside iframe self-heals from parent hash, and top-level /fl/ bounces back to /admin#fl-*
+  await ev("document.querySelector('[data-view=\"fl-singbox\"]').click();document.querySelector('#flux-frame').src='/fl/'");
+  await until(()=>ev(`(()=>{
+   const win=document.querySelector('#flux-frame')?.contentWindow;
+   if(!win||!win.__pulseFluxEmbedHookInstalled)return false;
+   const sp=new URLSearchParams(win.location.search);
+   return sp.get('embed')==='1' && sp.get('tab')==='singbox' && !!sp.get('brand');
+  })()`));
+  await call('Page.navigate',{url:fluxUrls.pulse+'/fl/?tab=singbox'});
+  await until(()=>ev("location.pathname==='/admin' && location.hash==='#fl-singbox' && document.querySelector('#app-shell')?.hidden===false && ui.view==='fl-singbox'"));
+  console.log('PASS embedded /fl/ instant delete, dual-tombstone anti-resurrection, save-auto-apply, 4-state UX & top-level /fl/ guard');
   assert.equal(errors.length,0,errors.join('\n'));
   console.log('PASS Agent → admin publish → public home → history → route picker → unpublish');
  }finally{ws?.close();for(const p of [edge,server,fluxTestSrv])if(p?.exitCode===null){p.kill();await Promise.race([once(p,'exit'),wait(1500)]);}try{if(fs.realpathSync(dir)===dir)fs.rmSync(dir,{recursive:true,force:true});}catch{}}

@@ -442,6 +442,58 @@ class SinglePortFluxProxyTests(unittest.TestCase):
         self.assertEqual(data['embed'], '1')
         self.assertEqual(data['prefix'], '/fl')
 
+    def test_toplevel_browser_navigation_on_fl_redirects_to_pulse_admin(self) -> None:
+        # Single-domain mode: top-level Sec-Fetch-Dest: document bounces to /admin#fl-*
+        r_bare = self._raw_http('GET', '/fl', headers={'Sec-Fetch-Dest': 'document'})
+        r_bare.read()
+        r_bare._test_conn.close()  # type: ignore[attr-defined]
+        self.assertEqual(r_bare.status, 302)
+        self.assertEqual(r_bare.getheader('Location'), '/admin#fl-routes')
+        self.assertEqual(r_bare.getheader('Cache-Control'), 'no-store')
+        self.assertIn('Sec-Fetch-Dest', r_bare.getheader('Vary') or '')
+
+        r_sb = self._raw_http('GET', '/fl/?tab=singbox', headers={'Sec-Fetch-Dest': 'document'})
+        r_sb.read()
+        r_sb._test_conn.close()  # type: ignore[attr-defined]
+        self.assertEqual(r_sb.status, 302)
+        self.assertEqual(r_sb.getheader('Location'), '/admin#fl-singbox')
+
+        r_nodes = self._raw_http('GET', '/fl/nodes', headers={'Sec-Fetch-Dest': 'document'})
+        r_nodes.read()
+        r_nodes._test_conn.close()  # type: ignore[attr-defined]
+        self.assertEqual(r_nodes.status, 302)
+        self.assertEqual(r_nodes.getheader('Location'), '/admin#nodes')
+
+        # Embedded iframe navigation (Sec-Fetch-Dest: iframe) and assets/APIs are NOT redirected
+        r_iframe = self._raw_http('GET', '/fl/?embed=1&tab=singbox', headers={'Sec-Fetch-Dest': 'iframe'})
+        iframe_data = json.loads(r_iframe.read().decode())
+        r_iframe._test_conn.close()  # type: ignore[attr-defined]
+        self.assertEqual(r_iframe.status, 200)
+        self.assertEqual(iframe_data['embed'], '1')
+
+        # Dual-domain dedicated admin host bounces cleanly to /#fl-* while public host remains 404
+        self.pulse.public_url = 'https://public.example.test'
+        self.pulse._admin_url = 'https://admin.example.test'
+
+        r_pub = self._raw_http(
+            'GET',
+            '/fl/',
+            headers={'Host': 'public.example.test', 'Sec-Fetch-Dest': 'document'},
+        )
+        r_pub.read()
+        r_pub._test_conn.close()  # type: ignore[attr-defined]
+        self.assertEqual(r_pub.status, 404)
+
+        r_adm = self._raw_http(
+            'GET',
+            '/fl/?tab=singbox',
+            headers={'Host': 'admin.example.test', 'Sec-Fetch-Dest': 'document'},
+        )
+        r_adm.read()
+        r_adm._test_conn.close()  # type: ignore[attr-defined]
+        self.assertEqual(r_adm.status, 302)
+        self.assertEqual(r_adm.getheader('Location'), '/#fl-singbox')
+
 
 if __name__ == '__main__':
     unittest.main()

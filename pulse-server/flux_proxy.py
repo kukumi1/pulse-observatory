@@ -65,6 +65,21 @@ _hook_cache: dict[str, tuple[int, int, bytes, str]] = {}
 _ROUTE_ITEM_RE = re.compile(r'^/api/routes/([1-9][0-9]*)(?:/(apply|verify|stop|start|traffic))?$')
 _NODE_ITEM_RE = re.compile(r'^/api/nodes/([1-9][0-9]*)$')
 _HEAD_CLOSE_RE = re.compile(rb'</head\s*>', re.IGNORECASE)
+_TITLE_RE = re.compile(rb'<title\s*>[^<]*</title\s*>', re.IGNORECASE)
+_EMBED_TITLE_TAG = '<title>心率跳动 · 控制台</title>'.encode('utf-8')
+_ALLOWED_EMBED_TABS = frozenset({'routes', 'singbox', 'subscriptions', 'traffic-audit', 'console'})
+_LEGACY_VIEW_REDIRECTS = {
+    'nodes': 'nodes',
+    'dashboard': 'overview',
+    'notifications': 'system',
+    'alerts': 'system',
+    'audit': 'audit',
+    'account': 'account',
+}
+_STATIC_ASSET_SUFFIXES = (
+    '.js', '.css', '.svg', '.ico', '.png', '.jpg', '.jpeg', '.webp',
+    '.woff', '.woff2', '.ttf', '.json', '.map', '.sh', '.txt',
+)
 _FILTERED_READ_PATHS = frozenset({
     '/api/routes',
     '/api/status',
@@ -265,6 +280,69 @@ def _is_public_only_host(handler: Any) -> bool:
 is_public_only_host = _is_public_only_host
 
 
+def _is_dedicated_admin_host(handler: Any) -> bool:
+    """Return True when dual-domain isolation is active and Host matches the dedicated admin domain."""
+    server = handler.server
+    admin_raw = getattr(server, '_admin_url', None)
+    if not admin_raw:
+        return False
+    pub_host = (urlsplit(server.public_url).netloc or '').lower()
+    adm_host = (urlsplit(admin_raw).netloc or '').lower()
+    if not adm_host or pub_host == adm_host:
+        return False
+    req_host = (
+        handler.headers.get('X-Forwarded-Host')
+        or handler.headers.get('Host')
+        or ''
+    ).split(',', 1)[0].strip().lower()
+    if not req_host:
+        return False
+    if req_host == adm_host:
+        return True
+    pub_hostname = pub_host.split(':', 1)[0]
+    adm_hostname = adm_host.split(':', 1)[0]
+    req_hostname = req_host.split(':', 1)[0]
+    return pub_hostname != adm_hostname and req_hostname == adm_hostname
+
+
+def _resolve_toplevel_embed_redirect(
+    handler: Any,
+    target_path: str,
+    query: str,
+) -> str | None:
+    """Redirect direct top-level browser navigation on /fl/* back to the unified Pulse console."""
+    if handler.command not in ('GET', 'HEAD') or _is_websocket_upgrade(handler):
+        return None
+    sec_dest = (handler.headers.get('Sec-Fetch-Dest') or '').strip().lower()
+    if sec_dest != 'document':
+        return None
+    if (
+        target_path in _HOOK_ASSETS
+        or target_path.startswith(('/api/', '/assets/', '/sub/', '/telegram'))
+        or target_path.lower().endswith(_STATIC_ASSET_SUFFIXES)
+    ):
+        return None
+
+    view_hash = ''
+    if query:
+        wanted_tab = (parse_qs(query).get('tab') or [''])[0].strip().lower()
+        if wanted_tab in _ALLOWED_EMBED_TABS:
+            view_hash = f'fl-{wanted_tab}'
+        elif wanted_tab in _LEGACY_VIEW_REDIRECTS:
+            view_hash = _LEGACY_VIEW_REDIRECTS[wanted_tab]
+    if not view_hash:
+        seg = target_path.strip('/').split('/', 1)[0].strip().lower()
+        if seg in _ALLOWED_EMBED_TABS:
+            view_hash = f'fl-{seg}'
+        elif seg in _LEGACY_VIEW_REDIRECTS:
+            view_hash = _LEGACY_VIEW_REDIRECTS[seg]
+        else:
+            view_hash = 'fl-routes'
+
+    base_path = '/' if _is_dedicated_admin_host(handler) else '/admin'
+    return f'{base_path}#{view_hash}'
+
+
 def _upstream_endpoint(base_url: str) -> tuple[str, int]:
     parsed = urlsplit(base_url)
     host = parsed.hostname or '127.0.0.1'
@@ -445,12 +523,24 @@ def handle_flux_proxy(handler: Any, route: tuple[str, str, bool]) -> None:
         return
 
     query = urlsplit(handler.path).query
+    if embed:
+        top_redirect = _resolve_toplevel_embed_redirect(handler, target_path, query)
+        if top_redirect is not None:
+            handler.send_response(302)
+            handler.send_header('Location', top_redirect)
+            handler.send_header('Content-Length', '0')
+            handler.send_header('Cache-Control', 'no-store')
+            handler.send_header('Vary', 'Sec-Fetch-Dest')
+            handler.end_headers()
+            return
+
     if kind == 'redirect':
         loc = f'{target_path}?{query}' if query else target_path
         handler.send_response(308)
         handler.send_header('Location', loc)
         handler.send_header('Content-Length', '0')
         handler.send_header('Cache-Control', 'no-store')
+        handler.send_header('Vary', 'Sec-Fetch-Dest')
         handler.end_headers()
         return
 
@@ -987,6 +1077,8 @@ def _proxy_http(
     try:
         if is_html_candidate and resp.status == 200 and ctype.startswith('text/html') and not cenc:
             raw_html = resp.read() if handler.command != 'HEAD' else b''
+            if raw_html:
+                raw_html = _TITLE_RE.sub(_EMBED_TITLE_TAG, raw_html, count=1)
             injection = _build_head_injection()
             if injection and raw_html:
                 m_head = _HEAD_CLOSE_RE.search(raw_html)
@@ -999,6 +1091,7 @@ def _proxy_http(
                 resp.status,
                 list(resp.msg.items()),
                 raw_html,
+                extra_headers={'Vary': 'Sec-Fetch-Dest'},
                 force_no_store=True,
             )
             return

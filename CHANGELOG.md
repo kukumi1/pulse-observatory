@@ -2,6 +2,12 @@
 
 All notable changes to **Pulse Observatory (心率跳动)** are documented in this file.
 
+## [1.2.1] - 2026-12-20
+
+### Fixed
+- **Triple-Layer Embedded Workspace Lock & Top-Level `/fl` Redirect Guard**: Direct top-level browser navigation to `/fl`, `/fl/`, or `/fl/?tab=*` (`Sec-Fetch-Dest: document`) now automatically `302` redirects back to the unified **Pulse Observatory** Admin Console (`/#fl-*` on dedicated admin domains, `/admin#fl-*` on single-domain deployments) instead of exposing the standalone `fluxlite` shell, while normalizing embedded HTML `<title>` tags to `心率跳动 · 控制台` to keep browser autocomplete history clean.
+- **Reverse-Proxy Query Self-Healing & CSS Shell Safeguard**: Synchronously restores stripped `?embed=1`, `brand`, `tab`, and `theme` parameters inside the same-origin admin `<iframe>` before the SPA bundle boots (preventing misconfigured third-party Nginx / panel proxies from falling back to standalone layout) and enforces a strict CSP-safe CSS guard hiding standalone sidebar, mascot, and topbar elements.
+
 ## [1.2.0] - 2026-12-20
 
 ### Added
