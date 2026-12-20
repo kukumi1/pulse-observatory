@@ -3,42 +3,39 @@ layout: home
 
 hero:
   name: 心率跳动
-  text: 1 秒级实时脉冲 VPS 观测与转发一体化平台
-  tagline: 单一机器底座一次接入，集探针实时大屏、分省三网双栈延迟、回程路由追踪、流量账本熔断、Realm 多跳转发、sing-box 节点订阅、流量审计、Web SSH 终端与原生 MCP 智能运维于一体
+  text: VPS 实时监控、网络观测与转发面板
+  tagline: 一条命令自托管部署，机器添加一次即可同时打通 1 秒级实时探针、三网延迟与路由追踪、Realm 多跳转发、sing-box 节点订阅、Web SSH 终端与 AI 运维。
   actions:
     - theme: brand
-      text: 快速部署与运维
+      text: 开始安装
       link: /OPERATIONS
     - theme: alt
-      text: 探针与网络观测
+      text: 监控与延迟配置
       link: /OBSERVATIONS
     - theme: alt
-      text: 转发链路与 Web 终端
+      text: 多跳转发与节点
       link: /FORWARDER
-    - theme: alt
-      text: sing-box 与订阅
-      link: /SINGBOX
     - theme: alt
       text: GitHub
       link: https://github.com/kukumi1/pulse-observatory
 
 features:
-  - title: 1 秒级 SSE 实时大屏与 9 维详情
-    details: 涵盖探针卡片（3D 地球仪 + 动态插画展牌）、Komari 4 档密度监控矩阵、多机对比与组网计算器；单机详情覆盖概览、规格、延迟、测速、国际、路由、BGP、IP 质量与性能。
+  - title: 实时监控与 9 维详情
+    details: 1 秒级刷新资源与带宽；提供 3D 地球卡片、Komari 矩阵、多机对比与单机 9 维详情页。
     link: /OBSERVATIONS#四大公开视图与三种脉冲
-  - title: 分省三网双栈与 5 秒自定义脉冲
-    details: 支持全国分省电信/联通/移动 IPv4 & IPv6 双栈独立切换与纯 v4 机器自动过滤；支持最快 5 秒一次自定义延迟任务并固定为单机概览默认卡片。
-    link: /OBSERVATIONS#分省三网与-5s-自定义延迟
-  - title: 单一机器底座 + Realm 多跳转发
-    details: 后台添加一次机器同时具备探针与转发能力；三源端口池避让 NAT DNAT 占用，支持任意跳数串联、IPv6 单栈入口、末跳 tcpdump 抓包验证与 5m 漂移自愈。
+  - title: 延迟任务与去回程路由
+    details: 默认零检测；支持 5 秒自定义探测、全国三网重点省 5 秒高频 + 60 秒全国静默兜底，以及 31 省三网去回程路由。
+    link: /OBSERVATIONS#延迟任务统一管控
+  - title: 单一机器底座 + 多跳转发
+    details: 机器录入一次即可同时启用探针与转发；支持 NAT 端口池避让、IPv6 单栈入口、末跳抓包验证与漂移自愈。
     link: /FORWARDER#链路生命周期与端口池分配
-  - title: sing-box 8 协议独立节点与 5 格式订阅
-    details: 每个节点独立系统用户隔离运行，支持 30 天循环额度、tc 限速与外部配置无损扫描接管；一键打包 Mihomo、v2rayN、Shadowrocket、Loon、QX 订阅。
+  - title: sing-box 节点与 5 格式订阅
+    details: 8 种协议每节点独立用户隔离，原生支持 IPv4 / IPv6 / 双栈与批量运维，一键生成 Mihomo、v2rayN、小火箭等订阅。
     link: /SINGBOX#独立用户隔离与支持协议
-  - title: 原生 MCP Server 与受控节点 SSH
-    details: 内置 Streamable HTTP 与零依赖 stdio 桥接，支持 Antigravity、Claude Code、Codex、Cursor 直连智能选机、转发编排与带高危护栏的节点 SSH 诊断。
-    link: /OPERATIONS#mcp-智能接入ai-客户端运维
-  - title: 永久流量账本熔断、TG 管理与双库热备
-    details: 支持双向/仅出站流量计费并在超额时自动暂停高耗流测速；内置 3 秒内存流量审计、Telegram 管理 Bot / Mini App 与 SQLite VACUUM INTO 双库无锁热备。
+  - title: AI 运维 (原生 MCP)
+    details: 内置远程 HTTP 与本地 stdio MCP Server，让 Claude、Codex、Cursor、Antigravity 智能选机、建转发与受控 SSH 排障。
+    link: /OPERATIONS#mcp-智能接入
+  - title: 流量熔断、TG 管理与双库热备
+    details: 支持三种流量计费口径、周期用量校准与超额停测速；内置 Telegram 中文 Bot / Mini App 与双库无锁自动备份。
     link: /ALERTS#探针被动告警与-hmac-webhook
 ---
