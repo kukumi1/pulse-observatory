@@ -994,6 +994,40 @@ class CustomTargetOrderTests(unittest.TestCase):
         self.create('移动V6', sort_order=-1)
         self.check_public_order(['移动V6', '电信', '联通V6', '电信V6'])
 
+    def test_batch_toggle_global_targets_atomic_and_protects_custom(self):
+        t_cn1 = self.api('/api/admin/targets', {
+            'name': '四川电信', 'category': 'cn', 'region': '四川', 'carrier': '电信', 'host': 'sc-ct-dualstack.ip.zstaticcdn.com', 'port': 80, 'enabled': True,
+        }, 201)['id']
+        t_cn2 = self.api('/api/admin/targets', {
+            'name': '广东移动', 'category': 'cn', 'region': '广东', 'carrier': '移动', 'host': 'gd-cm-dualstack.ip.zstaticcdn.com', 'port': 80, 'enabled': False,
+        }, 201)['id']
+        t_intl = self.api('/api/admin/targets', {
+            'name': '东京', 'category': 'intl', 'region': '亚洲', 'carrier': 'AWS', 'host': 's3.dualstack.ap-northeast-1.amazonaws.com', 'port': 443, 'enabled': True,
+        }, 201)['id']
+        t_custom = self.create('私有专线Custom', 'custom.example.com')
+
+        endpoint = '/api/admin/targets/batch-toggle'
+        self.api(endpoint, {'enable_ids': [t_cn2]}, 403, admin=False)
+        for bad in (
+            {'enable_ids': 'not-list'},
+            {'disable_ids': [True]},
+            {'enable_ids': [0]},
+            {'disable_ids': [-5]},
+        ):
+            self.api(endpoint, bad, 400)
+
+        # Toggle cn1 & intl off, cn2 on, and attempt to disable custom task (must be ignored)
+        res = self.api(endpoint, {
+            'enable_ids': [t_cn2],
+            'disable_ids': [t_cn1, t_intl, t_custom],
+        })
+        self.assertEqual(res, {'ok': True, 'enabled': 1, 'disabled': 2})
+        by_id = {t['id']: t for t in self.api('/api/admin/targets')['targets']}
+        self.assertFalse(by_id[t_cn1]['enabled'])
+        self.assertTrue(by_id[t_cn2]['enabled'])
+        self.assertFalse(by_id[t_intl]['enabled'])
+        self.assertTrue(by_id[t_custom]['enabled'])
+
 
 class CompareLatencyTests(unittest.TestCase):
     def setUp(self):

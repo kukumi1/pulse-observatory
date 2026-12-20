@@ -2,6 +2,16 @@
 
 All notable changes to **Pulse Observatory (心率跳动)** are documented in this file.
 
+## [1.3.0] - 2026-12-20
+
+### Added
+- **Native IPv6, Dual-Stack & NAT Endpoint Support for `sing-box` Proxy Nodes (`flux_singbox.py`)**: Create and edit `sing-box` proxy nodes directly with **`IPv4` / `IPv6` / `双栈 (v4 + v6)`** address family selection (automatically resolving live machine public IPv6 from Pulse probe telemetry and defaulting pure-IPv6 machines to `IPv6`) plus optional custom public entry host and NAT external port mapping (blocking non-routable `fe80::/10` link-local and `fc00::/7` ULA addresses); seamlessly rewrites single-node share URIs, client outbound JSON, zero-dependency crisp SVG QR codes, and all 5 client subscription formats (`clash`, `base64`, `shadowrocket`, `loon`, `qx`, automatically expanding `dual` nodes into paired IPv4 + `[IPv6]` entries).
+- **Batch Selection & Multi-Machine Parallel `sing-box` Node Management**: Added React-19 reconciliation-safe card/list checkboxes and a floating batch toolbar (`POST /fl/api/pulse-singbox/batch`) supporting one-click batch deletion, batch expiry extension/reduction or fixed/permanent expiry updates (auto-restarting expired services upon extension), batch quota top-up/reduction/override/usage-reset (auto-restarting quota-paused services upon top-up), and batch enable/disable with per-machine serialization and cross-machine bounded concurrency.
+- **Compact Checkbox Grid & Atomic Batch Toggle for Global Latency Targets (`全球测速点`)**: Added a compact 31-province × 3-carrier and grouped international checkbox/pill panel as the default view under **Latency Tasks → Global Speed Targets** (with one-click province/group toggles, quick presets, a `点选面板 / 详细列表` switch, and `POST /api/admin/targets/batch-toggle` single-transaction persistence).
+
+### Improved
+- **Clearer Admin Workspace Naming**: Renamed the sidebar item and view title from `观测端点` to `质量检测`, simplified `IP 质量免费 API Key 与周期配置` to `IP 质量检测`, and renamed `观测端点目录` under Latency Tasks to `全球测速点`.
+
 ## [1.2.1] - 2026-12-20
 
 ### Fixed

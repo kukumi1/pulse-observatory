@@ -448,6 +448,21 @@ def export_config_bundle(c: sqlite3.Connection, *, app_version: str = '') -> dic
             val['keys'] = {k: ('***REDACTED***' if v else '') for k, v in val['keys'].items()}
         settings_out[key] = val
 
+    singbox_profiles_out: list[dict[str, object]] = []
+    try:
+        for sp in c.execute(
+            'SELECT flux_user_id,address_family,public_host,public_port '
+            'FROM singbox_user_profiles ORDER BY flux_user_id'
+        ).fetchall():
+            singbox_profiles_out.append({
+                'flux_user_id': int(sp['flux_user_id']),
+                'address_family': str(sp['address_family'] or 'ipv4'),
+                'public_host': str(sp['public_host'] or ''),
+                'public_port': int(sp['public_port'] or 0),
+            })
+    except sqlite3.Error:
+        pass
+
     return {
         'format_version': 1,
         'app': 'pulse-observatory',
@@ -456,5 +471,6 @@ def export_config_bundle(c: sqlite3.Connection, *, app_version: str = '') -> dic
         'exported_at_iso': dt.datetime.fromtimestamp(now_ts, tz=_BK_TZ).isoformat(),
         'nodes': nodes_out,
         'observation_targets': targets_out,
+        'singbox_user_profiles': singbox_profiles_out,
         'settings': settings_out,
     }

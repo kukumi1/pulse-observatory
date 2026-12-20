@@ -135,7 +135,7 @@
           </button>
           <button type="button" data-view="targets">
             <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg></span>
-            <span class="nav-text">观测端点</span>
+            <span class="nav-text">质量检测</span>
           </button>
           <button type="button" data-view="block">
             <span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.8-3 8.4-7 10-4-1.6-7-5.2-7-10V6l7-3z"/><path d="M9.5 12.2l1.8 1.8 3.6-3.8"/></svg></span>
@@ -397,16 +397,32 @@
           </div>
         </section>
         <section class="panel node-panel latency-panel panel-collapsible is-collapsed" data-collapse-panel="latency">
-          <div class="panel-head"><div class="panel-head-title" data-panel-toggle="latency"><h2>观测端点目录</h2><p class="muted" id="target-count" aria-live="polite">国内三网采用 Zstatic CDN 公开 31 省双栈目录（93 节点），国际采用 AWS 36 区与主流公开双栈节点（61 节点），由 Agent 自动测量；公网不暴露目标主机。</p></div><div class="head-actions"><button id="new-target" class="btn primary" type="button">＋ 新增端点</button><details class="more-menu" id="target-more"><summary class="btn" aria-label="更多操作">更多 <i class="more-caret" aria-hidden="true"></i></summary><div class="more-pop" role="menu"><button id="sync-zstatic" class="more-item" type="button" role="menuitem"><strong>↻ 更新国内三网目录</strong><small>从 Zstatic 官网重新拉取 31 省 × 三网测速点地址（双栈）。仅在对方更换地址时需要，平时不用点。</small></button><button id="sync-intl" class="more-item" type="button" role="menuitem"><strong>↻ 更新国际端点目录</strong><small>重新写入内置的 AWS 36 区与主流网站 / CDN / Telegram 端点，已有的不会重复。</small></button></div></details><button type="button" class="btn panel-toggle-btn" data-panel-toggle="latency" aria-expanded="false" aria-controls="panel-body-latency"><span>展开</span><i class="panel-chevron" aria-hidden="true"></i></button></div></div>
+          <div class="panel-head"><div class="panel-head-title" data-panel-toggle="latency"><h2>全球测速点</h2><p class="muted" id="target-count" aria-live="polite">国内三网采用 Zstatic CDN 公开 31 省双栈目录（93 节点），国际采用 AWS 36 区与主流公开双栈节点（61 节点），由 Agent 自动测量；公网不暴露目标主机。</p></div><div class="head-actions"><div class="ov-seg" role="group" aria-label="全球测速点视图切换"><button type="button" class="ov-seg-btn on" data-target-view="grid" aria-pressed="true">点选面板</button><button type="button" class="ov-seg-btn" data-target-view="table" aria-pressed="false">详细列表</button></div><button id="new-target" class="btn primary" type="button">＋ 新增测速点</button><details class="more-menu" id="target-more"><summary class="btn" aria-label="更多操作">更多 <i class="more-caret" aria-hidden="true"></i></summary><div class="more-pop" role="menu"><button id="sync-zstatic" class="more-item" type="button" role="menuitem"><strong>↻ 更新国内三网目录</strong><small>从 Zstatic 官网重新拉取 31 省 × 三网测速点地址（双栈）。仅在对方更换地址时需要，平时不用点。</small></button><button id="sync-intl" class="more-item" type="button" role="menuitem"><strong>↻ 更新国际测速点目录</strong><small>重新写入内置的 AWS 36 区与主流网站 / CDN / Telegram 测速点，已有的不会重复。</small></button></div></details><button type="button" class="btn panel-toggle-btn" data-panel-toggle="latency" aria-expanded="false" aria-controls="panel-body-latency"><span>展开</span><i class="panel-chevron" aria-hidden="true"></i></button></div></div>
           <div class="panel-body" id="panel-body-latency" hidden>
             <div class="filters latency-filters"><label class="field search"><span>搜索</span><input id="target-search" type="search" placeholder="省份、运营商、名称或主机" autocomplete="off"></label><label class="field"><span>类别</span><select id="target-category-filter"><option value="all">全部类别</option><option value="cn">国内三网</option><option value="intl">国际目标</option><option value="mesh">机器互测</option></select></label><label class="field"><span>协议</span><select id="target-family-filter" aria-label="按 IPv4 / IPv6 筛选显示"><option value="all">全部（IPv4 + IPv6）</option><option value="ipv4">仅看 IPv4</option><option value="ipv6">仅看 IPv6</option></select></label></div>
-            <div class="table-wrap" tabindex="0" aria-label="延迟任务端点表格"><table><thead><tr><th scope="col">端点名称</th><th scope="col">类别 / 地区</th><th scope="col">目标主机（仅后台可见）</th><th scope="col">24h 样本 / 状态</th><th scope="col">操作</th></tr></thead><tbody id="target-rows"></tbody></table></div><div id="target-empty" class="empty" hidden></div>
+            <div id="target-grid-wrap" class="tgt-grid-wrap">
+              <div class="target-preset-bar" role="toolbar" aria-label="全球测速点快捷选择">
+                <span class="tgt-preset-label">国内快捷</span>
+                <button type="button" class="btn small" data-target-preset="cn-all">全选国内</button>
+                <button type="button" class="btn small" data-target-preset="cn-sc-cq">川渝三网</button>
+                <button type="button" class="btn small" data-target-preset="cn-bsg">北上广三网</button>
+                <button type="button" class="btn small" data-target-preset="cn-top5">重点 5 省</button>
+                <button type="button" class="btn small" data-target-preset="cn-none">清空国内</button>
+                <span class="tgt-preset-sep" aria-hidden="true"></span>
+                <span class="tgt-preset-label">国际快捷</span>
+                <button type="button" class="btn small" data-target-preset="intl-all">全选国际</button>
+                <button type="button" class="btn small" data-target-preset="intl-rec">常用国际</button>
+                <button type="button" class="btn small" data-target-preset="intl-none">清空国际</button>
+              </div>
+              <div id="target-grid-body" class="tgt-grid-body"></div>
+            </div>
+            <div id="target-table-wrap" class="table-wrap" tabindex="0" aria-label="全球测速点表格" hidden><table><thead><tr><th scope="col">测速点名称</th><th scope="col">类别 / 地区</th><th scope="col">目标主机（仅后台可见）</th><th scope="col">24h 样本 / 状态</th><th scope="col">操作</th></tr></thead><tbody id="target-rows"></tbody></table></div><div id="target-empty" class="empty" hidden></div>
           </div>
         </section>
       </section>
       <section id="view-targets" class="view" aria-labelledby="page-title" hidden>
         <section class="panel ipq-cfg-panel panel-collapsible" data-collapse-panel="ipq">
-          <div class="panel-head"><div class="panel-head-title" data-panel-toggle="ipq"><h2>IP 质量免费 API Key 与周期配置</h2><p class="muted" id="ipq-cfg-hint" aria-live="polite">可选填入免费 Key（不填也可用免 Key 公开源运行）。Key 仅加密存储于管理站并通过 HTTPS 心跳下发至受管 Agent，永不暴露给前台浏览器。</p></div><div class="head-actions"><select id="ipq-cfg-interval" class="btn" aria-label="IP 质量检测周期"><option value="86400">每 24 小时</option><option value="43200">每 12 小时</option><option value="21600">每 6 小时</option><option value="259200">每 3 天</option><option value="604800">每 7 天</option><option value="0">仅手动触发</option></select><button type="button" class="btn sched-btn" data-open-task-run="ipquality" title="手动选择机器立即检测，或预约指定时间点执行"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg><span>选机 / 定时</span><span class="sched-badge" id="sched-badge-ipquality" hidden>0</span></button><button id="ipq-cfg-save" class="btn" type="button">保存 Key</button><button id="ipq-cfg-save-run" class="btn primary" type="button" title="保存配置并向全部已接入节点立即触发检测">保存并立即检测</button><button type="button" class="btn panel-toggle-btn" data-panel-toggle="ipq" aria-expanded="true" aria-controls="panel-body-ipq"><span>收起</span><i class="panel-chevron" aria-hidden="true"></i></button></div></div>
+          <div class="panel-head"><div class="panel-head-title" data-panel-toggle="ipq"><h2>IP 质量检测</h2><p class="muted" id="ipq-cfg-hint" aria-live="polite">可选填入免费 Key（不填也可用免 Key 公开源运行）。Key 仅加密存储于管理站并通过 HTTPS 心跳下发至受管 Agent，永不暴露给前台浏览器。</p></div><div class="head-actions"><select id="ipq-cfg-interval" class="btn" aria-label="IP 质量检测周期"><option value="86400">每 24 小时</option><option value="43200">每 12 小时</option><option value="21600">每 6 小时</option><option value="259200">每 3 天</option><option value="604800">每 7 天</option><option value="0">仅手动触发</option></select><button type="button" class="btn sched-btn" data-open-task-run="ipquality" title="手动选择机器立即检测，或预约指定时间点执行"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg><span>选机 / 定时</span><span class="sched-badge" id="sched-badge-ipquality" hidden>0</span></button><button id="ipq-cfg-save" class="btn" type="button">保存 Key</button><button id="ipq-cfg-save-run" class="btn primary" type="button" title="保存配置并向全部已接入节点立即触发检测">保存并立即检测</button><button type="button" class="btn panel-toggle-btn" data-panel-toggle="ipq" aria-expanded="true" aria-controls="panel-body-ipq"><span>收起</span><i class="panel-chevron" aria-hidden="true"></i></button></div></div>
           <div class="panel-body" id="panel-body-ipq">
             <div class="ipq-key-grid">
               <label class="field"><span>AbuseIPDB Key <small id="ipq-st-abuseipdb" class="muted">（免费 1,000 次/天）</small></span><div class="key-row"><input id="ipq-key-abuseipdb" type="password" maxlength="160" autocomplete="off" placeholder="留空保持不变，填入新 Key 覆盖"><button type="button" class="btn small" data-clear-ipq-key="abuseipdb">清除</button></div></label>
@@ -1291,7 +1307,7 @@
         <label class="field"><span>来源</span><select id="report-kind"><option value="bgp">BGP · RIPEstat / RIS</option><option value="trace">回程路由 · MTR / 逐跳 JSON</option></select></label>
         <label class="field" id="bgp-input"><span>节点公网 IPv4 或 IPv6（Agent 已每 6 小时自动双栈采集，此处仅用于手工补充指定前缀）</span><input id="report-address" maxlength="64" autocomplete="off"></label>
         <div id="trace-input" hidden>
-          <label class="field"><span>对应国内观测端点</span><select id="trace-target"></select></label>
+          <label class="field"><span>对应国内测速点</span><select id="trace-target"></select></label>
           <label class="field"><span>协议</span><select id="trace-protocol"><option value="tcp">TCP</option><option value="icmp">ICMP</option></select></label>
           <label class="field"><span>地址族</span><select id="trace-family"><option value="ipv4">IPv4</option><option value="ipv6">IPv6</option></select></label>
           <label class="field"><span>线路标签（留空自动识别）</span><input id="trace-label" maxlength="40" placeholder="如 CN2 GIA / CTGGIA / AS4837"></label>
@@ -1351,7 +1367,7 @@
     </form>
   </dialog>
   <dialog id="target-dialog" class="modal" aria-labelledby="target-dialog-title">
-    <div class="modal-head"><div><p class="eyebrow">OBSERVATION TARGET</p><h2 id="target-dialog-title">新增观测端点</h2></div><button class="icon-btn" type="button" data-close="target-dialog" aria-label="关闭">×</button></div>
+    <div class="modal-head"><div><p class="eyebrow">GLOBAL LATENCY TARGET</p><h2 id="target-dialog-title">新增测速点</h2></div><button class="icon-btn" type="button" data-close="target-dialog" aria-label="关闭">×</button></div>
     <form id="target-form" class="modal-form">
       <div class="modal-body">
         <div class="edit-grid">

@@ -24,6 +24,26 @@ from flux_orchestrator import (
     is_old_route_unhealthy,
     sanitize_read_payload,
 )
+from flux_singbox import (
+    _load_forwarder_subscription_targets,
+    delete_singbox_profiles,
+    enrich_nodes_list,
+    enrich_singbox_users_list,
+    ensure_singbox_profile_schema,
+    execute_singbox_batch,
+    generate_qr_svg_data_url,
+    infer_subscription_format,
+    load_pulse_linked_ips,
+    load_singbox_profiles,
+    resolve_export_targets,
+    resolve_node_endpoints,
+    rewrite_client_config_json,
+    rewrite_share_uri,
+    rewrite_subscription_payload,
+    save_singbox_profile,
+    strip_profile_fields,
+    validate_singbox_profile_input,
+)
 
 MAX_PROXY_BODY_BYTES = 32 * 1024 * 1024
 MAX_PROXY_HEADER_BYTES = 65536
@@ -64,6 +84,9 @@ _hook_cache: dict[str, tuple[int, int, bytes, str]] = {}
 
 _ROUTE_ITEM_RE = re.compile(r'^/api/routes/([1-9][0-9]*)(?:/(apply|verify|stop|start|traffic))?$')
 _NODE_ITEM_RE = re.compile(r'^/api/nodes/([1-9][0-9]*)$')
+_SINGBOX_ITEM_RE = re.compile(r'^/api/singbox/users/([1-9][0-9]*)(?:/(export))?$')
+_SUB_PREVIEW_RE = re.compile(r'^/api/subscriptions/([1-9][0-9]*)/preview$')
+_SUB_DOWNLOAD_RE = re.compile(r'^/sub/([A-Za-z0-9_-]{20,128})$')
 _HEAD_CLOSE_RE = re.compile(rb'</head\s*>', re.IGNORECASE)
 _TITLE_RE = re.compile(rb'<title\s*>[^<]*</title\s*>', re.IGNORECASE)
 _EMBED_TITLE_TAG = '<title>心率跳动 · 控制台</title>'.encode('utf-8')
@@ -565,6 +588,13 @@ def handle_flux_proxy(handler: Any, route: tuple[str, str, bool]) -> None:
     ):
         return
 
+    if not embed and handler.command in ('GET', 'HEAD'):
+        m_sub_dl = _SUB_DOWNLOAD_RE.fullmatch(target_path)
+        if m_sub_dl is not None and _maybe_handle_subscription_download(
+            handler, m_sub_dl.group(1), query, upstream_target
+        ):
+            return
+
     _proxy_http(handler, target_path, upstream_target, embed=embed, orchestrator=orchestrator)
 
 
@@ -578,6 +608,412 @@ def _forward_auth_headers(handler: Any) -> dict[str, str]:
     if auth:
         hdrs['Authorization'] = auth
     return hdrs
+
+
+def _allow_loopback_endpoints(handler: Any) -> bool:
+    pub = str(getattr(handler.server, 'public_url', '') or '').lower()
+    return pub.startswith(('http://127.0.0.1', 'http://localhost', 'http://[::1]'))
+
+
+def _cached_flux_nodes_by_id(
+    handler: Any,
+    orchestrator: FluxRouteOrchestrator | None = None,
+) -> dict[int, dict[str, Any]]:
+    bridge = getattr(handler.server, 'flux_bridge', None)
+    if bridge is not None and getattr(bridge, 'enabled', False):
+        snap = bridge.list_nodes()
+        raw_nodes = snap.get('nodes') if isinstance(snap, dict) else None
+        if isinstance(raw_nodes, list) and raw_nodes:
+            return {
+                int(n['id']): n
+                for n in raw_nodes
+                if isinstance(n, dict) and type(n.get('id')) is int
+            }
+    if orchestrator is not None:
+        code, data = orchestrator.loopback_json(
+            'GET', '/api/nodes', extra_headers=_forward_auth_headers(handler), timeout=5.0
+        )
+        if code == 200 and isinstance(data, list):
+            return {
+                int(n['id']): n
+                for n in data
+                if isinstance(n, dict) and type(n.get('id')) is int
+            }
+    return {}
+
+
+def _load_singbox_context(
+    handler: Any,
+) -> tuple[dict[int, dict[str, Any]], dict[int, dict[str, str]]]:
+    if not hasattr(handler.server, 'connection'):
+        return {}, {}
+    with handler.server.connection() as pconn:
+        return load_singbox_profiles(pconn), load_pulse_linked_ips(pconn)
+
+
+def _handle_enriched_nodes_list(handler: Any, upstream_target: str) -> None:
+    status, resp_headers, raw_resp = _call_upstream_raw(handler, upstream_target, b'', embed=True)
+    if status == 200 and raw_resp and hasattr(handler.server, 'connection'):
+        try:
+            parsed = json.loads(raw_resp.decode('utf-8'))
+            with handler.server.connection() as pconn:
+                linked_ips = load_pulse_linked_ips(pconn)
+            enriched = enrich_nodes_list(parsed, linked_ips)
+            raw_resp = json.dumps(enriched, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        except (ValueError, OSError):
+            pass
+    _write_buffered_response(handler, status, resp_headers, raw_resp, force_no_store=True)
+
+
+def _handle_enriched_singbox_list(
+    handler: Any,
+    orchestrator: FluxRouteOrchestrator,
+    upstream_target: str,
+) -> None:
+    status, resp_headers, raw_resp = _call_upstream_raw(handler, upstream_target, b'', embed=True)
+    if status == 200 and raw_resp:
+        try:
+            parsed = json.loads(raw_resp.decode('utf-8'))
+            profiles, linked_ips = _load_singbox_context(handler)
+            nodes_by_id = _cached_flux_nodes_by_id(handler, orchestrator)
+            enriched = enrich_singbox_users_list(parsed, profiles, nodes_by_id, linked_ips)
+            raw_resp = json.dumps(enriched, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        except (ValueError, OSError):
+            pass
+    _write_buffered_response(handler, status, resp_headers, raw_resp, force_no_store=True)
+
+
+def _validate_node_family_reachability(
+    handler: Any,
+    orchestrator: FluxRouteOrchestrator,
+    node_id: int,
+    prof: dict[str, Any],
+) -> None:
+    if prof['public_host'] or node_id <= 0:
+        return
+    nodes_by_id = _cached_flux_nodes_by_id(handler, orchestrator)
+    _, linked_ips = _load_singbox_context(handler)
+    fnode = nodes_by_id.get(node_id)
+    if fnode is None and node_id not in linked_ips:
+        return
+    eps = resolve_node_endpoints(fnode, linked_ips.get(node_id))
+    fam = prof['address_family']
+    if fam == 'ipv6' and not eps['ipv6']:
+        raise ValueError('所选机器暂无公网 IPv6 地址，请换用带 IPv6 的机器或在高级选项填写自定义公网入口地址')
+    if fam == 'ipv4' and not eps['ipv4'] and eps['ipv6']:
+        raise ValueError('所选机器为纯 IPv6 机器，请将入口地址族切换为 IPv6')
+    if fam == 'dual' and not (eps['ipv4'] and eps['ipv6']):
+        missing = 'IPv6' if not eps['ipv6'] else 'IPv4'
+        raise ValueError(f'所选机器缺少公网 {missing} 地址，暂不支持双栈模式，请改选单栈或填写自定义域名入口')
+
+
+def _handle_create_singbox_user(
+    handler: Any,
+    orchestrator: FluxRouteOrchestrator,
+    upstream_target: str,
+) -> None:
+    try:
+        body = _read_request_body(handler)
+    except ValueError as exc:
+        _send_proxy_error(handler, 413, str(exc))
+        return
+
+    try:
+        decoded = json.loads(body.decode('utf-8')) if body else None
+    except ValueError:
+        decoded = None
+
+    if not isinstance(decoded, dict):
+        _proxy_buffered_upstream(handler, upstream_target, body, embed=True)
+        return
+
+    try:
+        prof = validate_singbox_profile_input(
+            decoded, allow_loopback=_allow_loopback_endpoints(handler)
+        )
+        if prof is not None:
+            nid = decoded.get('node_id')
+            if type(nid) is int and nid > 0:
+                _validate_node_family_reachability(handler, orchestrator, nid, prof)
+    except ValueError as exc:
+        _send_proxy_error(handler, 400, str(exc))
+        return
+
+    clean_payload = strip_profile_fields(decoded)
+    clean_body = json.dumps(clean_payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    status, resp_headers, raw_resp = _call_upstream_raw(
+        handler, upstream_target, clean_body, embed=True
+    )
+    if status == 201 and raw_resp:
+        try:
+            created = json.loads(raw_resp.decode('utf-8'))
+        except ValueError:
+            created = None
+        if isinstance(created, dict) and type(created.get('id')) is int and created['id'] > 0:
+            uid = int(created['id'])
+            eff_prof = prof
+            if eff_prof is None:
+                nid = int(created.get('node_id') or 0)
+                nodes_by_id = _cached_flux_nodes_by_id(handler, orchestrator)
+                _, linked_ips = _load_singbox_context(handler)
+                eps = resolve_node_endpoints(nodes_by_id.get(nid), linked_ips.get(nid))
+                default_fam = 'ipv6' if (eps['ipv6'] and not eps['ipv4']) else 'ipv4'
+                eff_prof = {'address_family': default_fam, 'public_host': '', 'public_port': 0}
+            if hasattr(handler.server, 'connection'):
+                with handler.server.connection() as pconn:
+                    pconn.execute('BEGIN IMMEDIATE')
+                    ensure_singbox_profile_schema(pconn)
+                    save_singbox_profile(
+                        pconn,
+                        uid,
+                        address_family=eff_prof['address_family'],
+                        public_host=eff_prof['public_host'],
+                        public_port=eff_prof['public_port'],
+                    )
+            created['address_family'] = eff_prof['address_family']
+            created['public_host'] = eff_prof['public_host']
+            created['public_port'] = eff_prof['public_port']
+            raw_resp = json.dumps(created, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    _write_buffered_response(handler, status, resp_headers, raw_resp, force_no_store=True)
+
+
+def _handle_update_singbox_user(
+    handler: Any,
+    orchestrator: FluxRouteOrchestrator,
+    user_id: int,
+    upstream_target: str,
+) -> None:
+    try:
+        body = _read_request_body(handler)
+    except ValueError as exc:
+        _send_proxy_error(handler, 413, str(exc))
+        return
+
+    try:
+        decoded = json.loads(body.decode('utf-8')) if body else None
+    except ValueError:
+        decoded = None
+
+    if not isinstance(decoded, dict):
+        _proxy_buffered_upstream(handler, upstream_target, body, embed=True)
+        return
+
+    try:
+        prof = validate_singbox_profile_input(
+            decoded, allow_loopback=_allow_loopback_endpoints(handler)
+        )
+        if prof is not None:
+            st_u, users_data = orchestrator.loopback_json(
+                'GET', '/api/singbox/users', extra_headers=_forward_auth_headers(handler), timeout=5.0
+            )
+            if st_u == 200 and isinstance(users_data, list):
+                matched = next(
+                    (u for u in users_data if isinstance(u, dict) and u.get('id') == user_id),
+                    None,
+                )
+                if matched and type(matched.get('node_id')) is int:
+                    _validate_node_family_reachability(
+                        handler, orchestrator, int(matched['node_id']), prof
+                    )
+    except ValueError as exc:
+        _send_proxy_error(handler, 400, str(exc))
+        return
+
+    clean_payload = strip_profile_fields(decoded)
+    clean_body = json.dumps(clean_payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    status, resp_headers, raw_resp = _call_upstream_raw(
+        handler, upstream_target, clean_body, embed=True
+    )
+    if status == 200 and prof is not None and hasattr(handler.server, 'connection'):
+        with handler.server.connection() as pconn:
+            pconn.execute('BEGIN IMMEDIATE')
+            ensure_singbox_profile_schema(pconn)
+            save_singbox_profile(
+                pconn,
+                user_id,
+                address_family=prof['address_family'],
+                public_host=prof['public_host'],
+                public_port=prof['public_port'],
+            )
+    _write_buffered_response(handler, status, resp_headers, raw_resp, force_no_store=True)
+
+
+def _handle_delete_singbox_user(handler: Any, user_id: int, upstream_target: str) -> None:
+    try:
+        body = _read_request_body(handler)
+    except ValueError as exc:
+        _send_proxy_error(handler, 413, str(exc))
+        return
+    status, resp_headers, raw_resp = _call_upstream_raw(handler, upstream_target, body, embed=True)
+    if status in (200, 204, 404) and hasattr(handler.server, 'connection'):
+        with handler.server.connection() as pconn:
+            pconn.execute('BEGIN IMMEDIATE')
+            ensure_singbox_profile_schema(pconn)
+            delete_singbox_profiles(pconn, [user_id])
+    _write_buffered_response(handler, status, resp_headers, raw_resp, force_no_store=True)
+
+
+def _handle_export_singbox_user(
+    handler: Any,
+    orchestrator: FluxRouteOrchestrator,
+    user_id: int,
+    upstream_target: str,
+) -> None:
+    query = urlsplit(handler.path).query
+    req_family = (parse_qs(query).get('address_family') or [''])[0].strip().lower() if query else ''
+
+    auth_hdrs = _forward_auth_headers(handler)
+    st_u, users_data = orchestrator.loopback_json(
+        'GET', '/api/singbox/users', extra_headers=auth_hdrs, timeout=6.0
+    )
+    if st_u != 200 or not isinstance(users_data, list):
+        _proxy_buffered_upstream(handler, upstream_target, b'', embed=True)
+        return
+
+    user_obj = next(
+        (u for u in users_data if isinstance(u, dict) and u.get('id') == user_id),
+        None,
+    )
+    if user_obj is None:
+        _send_proxy_error(handler, 404, '节点不存在')
+        return
+
+    nid = int(user_obj.get('node_id') or 0)
+    listen_port = int(user_obj.get('port') or 0)
+    profiles, linked_ips = _load_singbox_context(handler)
+    nodes_by_id = _cached_flux_nodes_by_id(handler, orchestrator)
+    eps = resolve_node_endpoints(nodes_by_id.get(nid), linked_ips.get(nid))
+    prof = profiles.get(user_id)
+
+    try:
+        target_host, target_port, chosen_family, available = resolve_export_targets(
+            listen_port=listen_port,
+            profile=prof,
+            endpoints=eps,
+            requested_family=req_family,
+        )
+    except ValueError as exc:
+        _send_proxy_error(handler, 400, str(exc))
+        return
+
+    # Fetch base decrypted bundle from upstream without ?address_family so upstream
+    # never fails when IPv6 comes from Pulse telemetry or a custom NAT entry.
+    status, resp_headers, raw_resp = _call_upstream_raw(
+        handler, f'/api/singbox/users/{user_id}/export', b'', embed=True
+    )
+    if status != 200 or not raw_resp:
+        _write_buffered_response(handler, status, resp_headers, raw_resp, force_no_store=True)
+        return
+
+    try:
+        exported = json.loads(raw_resp.decode('utf-8'))
+    except ValueError:
+        _write_buffered_response(handler, status, resp_headers, raw_resp, force_no_store=True)
+        return
+
+    if isinstance(exported, dict):
+        cur_server = ''
+        cur_port = listen_port
+        cfg_obj = exported.get('config')
+        if isinstance(cfg_obj, dict) and isinstance(cfg_obj.get('outbounds'), list) and cfg_obj['outbounds']:
+            first_ob = cfg_obj['outbounds'][0]
+            if isinstance(first_ob, dict):
+                cur_server = str(first_ob.get('server') or '').strip().strip('[]')
+                cur_port = int(first_ob.get('server_port') or listen_port)
+
+        clean_target = target_host.strip().strip('[]')
+        if clean_target != cur_server or target_port != cur_port:
+            old_link = str(exported.get('link') or '')
+            new_link = rewrite_share_uri(old_link, clean_target, target_port)
+            exported['link'] = new_link
+            exported['config'] = rewrite_client_config_json(cfg_obj, clean_target, target_port)
+            exported['port'] = target_port
+            if new_link:
+                try:
+                    exported['qr_data_url'] = generate_qr_svg_data_url(new_link)
+                    exported.pop('qr_error', None)
+                except ValueError:
+                    exported.pop('qr_data_url', None)
+                    exported['qr_error'] = '二维码生成失败，请复制节点链接或客户端配置导入'
+
+        exported['address_family'] = chosen_family
+        exported['available_families'] = available
+        raw_resp = json.dumps(exported, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+
+    _write_buffered_response(handler, status, resp_headers, raw_resp, force_no_store=True)
+
+
+def _handle_singbox_batch_http(handler: Any, orchestrator: FluxRouteOrchestrator) -> None:
+    flux_tok = _extract_flux_cookie(handler)
+    if not (orchestrator.verify_flux_session(flux_tok) or _has_valid_pulse_admin(handler)):
+        _send_proxy_error(handler, 401, '未登录或会话已过期')
+        return
+    try:
+        raw_body = _read_request_body(handler)
+    except ValueError as exc:
+        _send_proxy_error(handler, 413, str(exc))
+        return
+    try:
+        body = json.loads(raw_body.decode('utf-8')) if raw_body else None
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        _send_proxy_error(handler, 400, '请求体必须是有效的 JSON 对象')
+        return
+
+    code, payload = execute_singbox_batch(
+        orchestrator=orchestrator,
+        pulse_server=handler.server,
+        auth_headers=_forward_auth_headers(handler),
+        body=body,
+    )
+    _send_json_direct(handler, code, payload)
+
+
+def _handle_subscription_preview(handler: Any, sub_id: int, upstream_target: str) -> None:
+    status, resp_headers, raw_resp = _call_upstream_raw(handler, upstream_target, b'', embed=True)
+    if status == 200 and raw_resp:
+        plans = _load_forwarder_subscription_targets(handler.server, sub_id=sub_id)
+        if plans:
+            try:
+                parsed = json.loads(raw_resp.decode('utf-8'))
+                if isinstance(parsed, dict) and isinstance(parsed.get('content'), str):
+                    query = urlsplit(handler.path).query
+                    fmt = infer_subscription_format(query, handler.headers.get('User-Agent') or '')
+                    rewritten, added = rewrite_subscription_payload(
+                        parsed['content'], format_name=fmt, plans=plans
+                    )
+                    parsed['content'] = rewritten
+                    if type(parsed.get('included_count')) is int:
+                        parsed['included_count'] = int(parsed['included_count']) + added
+                    raw_resp = json.dumps(parsed, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+            except ValueError:
+                pass
+    _write_buffered_response(handler, status, resp_headers, raw_resp, force_no_store=True)
+
+
+def _maybe_handle_subscription_download(
+    handler: Any,
+    sub_token: str,
+    query: str,
+    upstream_target: str,
+) -> bool:
+    plans = _load_forwarder_subscription_targets(handler.server, sub_token=sub_token)
+    if not plans:
+        return False
+    status, resp_headers, raw_resp = _call_upstream_raw(handler, upstream_target, b'', embed=False)
+    if status == 200 and raw_resp:
+        fmt = infer_subscription_format(query, handler.headers.get('User-Agent') or '')
+        try:
+            text_content = raw_resp.decode('utf-8')
+            rewritten, _ = rewrite_subscription_payload(
+                text_content, format_name=fmt, plans=plans
+            )
+            raw_resp = rewritten.encode('utf-8')
+        except UnicodeDecodeError:
+            pass
+    _write_buffered_response(handler, status, resp_headers, raw_resp, force_no_store=True)
+    return True
 
 
 def _maybe_orchestrate_http(
@@ -632,6 +1068,41 @@ def _maybe_orchestrate_http(
             _send_proxy_error(handler, 504, str(exc))
             return True
         return False
+
+    if target_path == '/api/pulse-singbox/batch' and method == 'POST':
+        _handle_singbox_batch_http(handler, orchestrator)
+        return True
+
+    if target_path == '/api/nodes' and method in ('GET', 'HEAD'):
+        _handle_enriched_nodes_list(handler, upstream_target)
+        return True
+
+    if target_path == '/api/singbox/users':
+        if method in ('GET', 'HEAD'):
+            _handle_enriched_singbox_list(handler, orchestrator, upstream_target)
+            return True
+        if method == 'POST':
+            _handle_create_singbox_user(handler, orchestrator, upstream_target)
+            return True
+
+    m_sb = _SINGBOX_ITEM_RE.fullmatch(target_path)
+    if m_sb is not None:
+        sb_id = int(m_sb.group(1))
+        sb_sub = m_sb.group(2)
+        if sb_sub == 'export' and method in ('GET', 'HEAD'):
+            _handle_export_singbox_user(handler, orchestrator, sb_id, upstream_target)
+            return True
+        if sb_sub is None and method == 'PUT':
+            _handle_update_singbox_user(handler, orchestrator, sb_id, upstream_target)
+            return True
+        if sb_sub is None and method == 'DELETE':
+            _handle_delete_singbox_user(handler, sb_id, upstream_target)
+            return True
+
+    m_preview = _SUB_PREVIEW_RE.fullmatch(target_path)
+    if m_preview is not None and method in ('GET', 'HEAD'):
+        _handle_subscription_preview(handler, int(m_preview.group(1)), upstream_target)
+        return True
 
     return False
 
@@ -1443,6 +1914,10 @@ class FluxCompanionServer(ThreadingHTTPServer):
     @property
     def admin_url(self) -> str:
         return self.pulse.admin_url
+
+    @property
+    def db(self) -> Any:
+        return getattr(self.pulse, 'db', None)
 
     def connection(self) -> Any:
         return self.pulse.connection()

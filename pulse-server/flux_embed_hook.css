@@ -249,6 +249,448 @@
 .routes-management .hop-region.landing[data-pulse-tone="peach"] { --tone: var(--tone-peach); --tone-soft: var(--tone-peach-soft); --tone-ink: var(--tone-peach-ink); }
 .routes-management .hop-region.landing[data-pulse-tone="lime"] { --tone: var(--tone-lime); --tone-soft: var(--tone-lime-soft); --tone-ink: var(--tone-lime-ink); }
 
+/* ---------------------------------------------------------------------------
+ * Sing-box IPv6 / dual-stack / NAT form controls & batch selection portal
+ * --------------------------------------------------------------------------- */
+
+.singbox-management .sb-section-head .pulse-sb-head-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  margin-right: 6px;
+}
+
+.singbox-management .sb-section-head > h2 {
+  margin-right: 0;
+}
+
+.singbox-management .pulse-sb-mode-toggle.active {
+  background: color-mix(in srgb, var(--signal, #10b981) 14%, var(--card, #ffffff));
+  border-color: color-mix(in srgb, var(--signal, #10b981) 45%, var(--border, #d4dfda));
+  color: var(--signal-ink, var(--ok, #0f7a5a));
+  font-weight: 600;
+}
+
+/* IPv6 / Dual-stack / NAT badge on node title */
+.singbox-management .sb-card-title h3[data-pulse-sb-badge]::after {
+  content: attr(data-pulse-sb-badge);
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  margin-left: 7px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.45;
+  background: color-mix(in srgb, var(--tone-lilac, #6366f1) 14%, var(--card, #ffffff));
+  border: 1px solid color-mix(in srgb, var(--tone-lilac, #6366f1) 38%, var(--border, #d4dfda));
+  color: var(--tone-lilac-ink, #4f46e5);
+}
+
+.singbox-management .sb-card-title h3[data-pulse-sb-tone="dual"]::after {
+  background: color-mix(in srgb, var(--signal, #10b981) 14%, var(--card, #ffffff));
+  border-color: color-mix(in srgb, var(--signal, #10b981) 40%, var(--border, #d4dfda));
+  color: var(--signal-ink, var(--ok, #0f7a5a));
+}
+
+.singbox-management .sb-card-title h3[data-pulse-sb-tone="nat"]::after {
+  background: color-mix(in srgb, var(--tone-sky, #0ea5e9) 14%, var(--card, #ffffff));
+  border-color: color-mix(in srgb, var(--tone-sky, #0ea5e9) 38%, var(--border, #d4dfda));
+  color: var(--tone-sky-ink, #0284c7);
+}
+
+/* Card & list row selection checkbox (zero React child mutations) */
+.singbox-management .sb-card[data-pulse-sb-id],
+.singbox-management .sb-lane[data-pulse-sb-id] {
+  position: relative;
+}
+
+.singbox-management[data-pulse-sb-selecting="1"] .sb-card[data-pulse-sb-id],
+.singbox-management[data-pulse-sb-selecting="1"] .sb-lane[data-pulse-sb-id] {
+  cursor: pointer;
+}
+
+.singbox-management .sb-card[data-pulse-sb-id]::before,
+.singbox-management .sb-lane[data-pulse-sb-id]::before {
+  content: "";
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1.5px solid color-mix(in srgb, var(--muted-foreground, #6b7280) 45%, var(--border, #d1d5db));
+  background: var(--card, #ffffff);
+  display: grid;
+  place-items: center;
+  font-size: 11.5px;
+  font-weight: 800;
+  line-height: 1;
+  color: #ffffff;
+  opacity: 0;
+  transition: opacity 0.14s ease, background 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
+  z-index: 3;
+}
+
+.singbox-management .sb-card[data-pulse-sb-id]::before {
+  top: 10px;
+  left: 10px;
+}
+
+.singbox-management .sb-lane[data-pulse-sb-id]::before {
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.singbox-management[data-pulse-sb-selecting="1"] .sb-lane[data-pulse-sb-id] {
+  padding-left: 36px;
+}
+
+.singbox-management[data-pulse-sb-selecting="1"] .sb-card[data-pulse-sb-id] .sb-card-head {
+  padding-left: 22px;
+}
+
+.singbox-management .sb-card[data-pulse-sb-id]:hover::before,
+.singbox-management .sb-lane[data-pulse-sb-id]:hover::before,
+.singbox-management[data-pulse-sb-selecting="1"] .sb-card[data-pulse-sb-id]::before,
+.singbox-management[data-pulse-sb-selecting="1"] .sb-lane[data-pulse-sb-id]::before {
+  opacity: 1;
+}
+
+.singbox-management .sb-card[data-pulse-sb-selected="1"],
+.singbox-management .sb-lane[data-pulse-sb-selected="1"] {
+  border-color: var(--signal, #10b981) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--signal, #10b981) 24%, transparent);
+}
+
+.singbox-management .sb-card[data-pulse-sb-selected="1"]::before,
+.singbox-management .sb-lane[data-pulse-sb-selected="1"]::before {
+  content: "✓";
+  opacity: 1;
+  background: var(--signal, #10b981);
+  border-color: var(--signal, #10b981);
+}
+
+.singbox-management[data-pulse-sb-selecting="1"] {
+  padding-bottom: 84px;
+}
+
+/* Create / Edit dialog IPv6 & NAT selector box */
+.pulse-sb-family-box {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border, #dfe6e2);
+  display: grid;
+  gap: 8px;
+}
+
+.pulse-sb-family-box.in-edit-grid {
+  grid-column: 1 / -1;
+  margin-top: 4px;
+}
+
+.pulse-sb-family-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 600px) {
+  .pulse-sb-family-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pulse-sb-fam-btn {
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border, #d8e1dc);
+  background: var(--card, #ffffff);
+  color: var(--foreground, #141c18);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+
+.pulse-sb-fam-btn:hover {
+  border-color: color-mix(in srgb, var(--signal, #10b981) 48%, var(--border, #d8e1dc));
+}
+
+.pulse-sb-fam-btn.active {
+  border-color: var(--signal, #10b981);
+  background: color-mix(in srgb, var(--signal, #10b981) 11%, var(--card, #ffffff));
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--signal, #10b981) 30%, transparent);
+}
+
+.pulse-sb-fam-btn strong {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.pulse-sb-fam-sub {
+  font-size: 11.5px;
+  color: var(--muted-foreground, #64746d);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pulse-sb-fam-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted-foreground, #64746d);
+}
+
+.pulse-sb-fam-hint[data-tone="warn"] {
+  color: var(--warn, #d97706);
+  font-weight: 500;
+}
+
+.pulse-sb-fam-hint[data-tone="ok"] {
+  color: var(--signal-ink, var(--ok, #0f7a5a));
+}
+
+.pulse-sb-nat-details {
+  border: 1px solid var(--border, #dce4e0);
+  border-radius: 10px;
+  padding: 7px 11px;
+  background: color-mix(in srgb, var(--muted, #f3f6f4) 55%, var(--card, #ffffff));
+}
+
+.pulse-sb-nat-details > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--foreground, #1a2621);
+  user-select: none;
+}
+
+.pulse-sb-nat-grid {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+@media (max-width: 600px) {
+  .pulse-sb-nat-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pulse-sb-nat-grid label {
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground, #5a6b64);
+}
+
+/* Floating bottom batch toolbar & batch dialog in #pulse-sb-portal */
+.pulse-sb-batch-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  width: min(980px, calc(100vw - 28px));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--signal, #10b981) 38%, var(--border, #d4dfda));
+  background: color-mix(in srgb, var(--card, #ffffff) 94%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.16);
+  z-index: 900;
+}
+
+.pulse-sb-bar-left,
+.pulse-sb-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pulse-sb-bar-count {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--signal, #10b981) 15%, var(--card, #ffffff));
+  color: var(--signal-ink, var(--ok, #0f7a5a));
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.pulse-sb-danger-btn {
+  background: var(--err, #e11d48) !important;
+  border-color: var(--err, #e11d48) !important;
+  color: #ffffff !important;
+  font-weight: 600;
+}
+
+.pulse-sb-danger-btn:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.pulse-sb-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(10, 16, 14, 0.48);
+  backdrop-filter: blur(3px);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  z-index: 1000;
+}
+
+.pulse-sb-modal {
+  width: min(520px, 100%);
+  border-radius: 16px;
+  border: 1px solid var(--border, #d8e2dd);
+  background: var(--card, #ffffff);
+  color: var(--foreground, #141c18);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.24);
+  padding: 20px;
+  display: grid;
+  gap: 14px;
+}
+
+.pulse-sb-modal-head {
+  display: grid;
+  gap: 4px;
+}
+
+.pulse-sb-modal-head h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.pulse-sb-modal-head p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted-foreground, #64746d);
+}
+
+.pulse-sb-modal-err {
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--err, #e11d48) 12%, var(--card, #ffffff));
+  border: 1px solid color-mix(in srgb, var(--err, #e11d48) 36%, transparent);
+  color: var(--err, #e11d48);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.pulse-sb-modal-body {
+  display: grid;
+  gap: 12px;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.pulse-sb-modal-body > p {
+  margin: 0;
+}
+
+.pulse-sb-seg {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--muted, #f1f5f3);
+  border: 1px solid var(--border, #dce4e0);
+}
+
+.pulse-sb-seg button {
+  flex: 1;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted-foreground, #5c6e66);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pulse-sb-seg button.active {
+  background: var(--card, #ffffff);
+  color: var(--foreground, #121c17);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.pulse-sb-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pulse-sb-presets button {
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #d6e0db);
+  background: var(--card, #ffffff);
+  color: var(--foreground, #1a2520);
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.pulse-sb-presets button.active {
+  border-color: var(--signal, #10b981);
+  background: color-mix(in srgb, var(--signal, #10b981) 14%, var(--card, #ffffff));
+  color: var(--signal-ink, var(--ok, #0f7a5a));
+  font-weight: 700;
+}
+
+.pulse-sb-field {
+  display: grid;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.pulse-sb-field input {
+  width: 100%;
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border, #cfd9d4);
+  background: var(--card, #ffffff);
+  color: var(--foreground, #141c18);
+  font-size: 13.5px;
+}
+
+.pulse-sb-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.pulse-sb-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted-foreground, #64746d);
+}
+
+.pulse-sb-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 6px;
+}
+
 .routes-management .management-hop-label[data-pulse-node]::after {
   content: " · " attr(data-pulse-node);
   color: var(--foreground);

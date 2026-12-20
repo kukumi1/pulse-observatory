@@ -257,6 +257,7 @@ async function main(){
   await until(()=>ev("document.querySelector('#status-filter').value==='all' && !document.querySelector('.psel-pop')"));
   await ev("document.querySelector('[data-view=targets]').click()");
   await until(()=>ev("!!document.querySelector('[data-psel-btn=\"ipq-cfg-interval\"]')"));
+  assert.deepEqual(await ev("[document.querySelector('[data-view=targets] .nav-text')?.textContent.trim(), document.querySelector('#page-title')?.textContent.trim(), document.querySelector('[data-collapse-panel=ipq] h2')?.textContent.trim()]"), ['质量检测', '质量检测', 'IP 质量检测']);
   assert(await ev("!document.querySelector('#panel-body-ipq').hidden && document.querySelector('#panel-body-speed').hidden && document.querySelector('#panel-body-route').hidden && !document.querySelector('#view-targets #target-rows')"));
   assert(await ev("document.querySelectorAll('[data-open-task-run]').length===4 && !!document.querySelector('[data-open-task-run=ipquality]') && !!document.querySelector('[data-open-task-run=speedtest]') && !!document.querySelector('[data-open-task-run=route]') && !!document.querySelector('[data-open-task-run=block]')"));
   await ev("document.querySelector('[data-open-task-run=speedtest]').click()");
@@ -368,9 +369,15 @@ async function main(){
   await toggleFacOverview(true);
   await ev("document.querySelector('.panel-toggle-btn[data-panel-toggle=latency]').click()");
   await until(()=>ev("document.querySelector('#panel-body-latency')?.hidden===false && document.querySelector('.panel-toggle-btn[data-panel-toggle=latency]')?.textContent.includes('收起')"));
+  assert.equal(await ev("document.querySelector('[data-collapse-panel=latency] h2')?.textContent.trim()"), '全球测速点');
+  assert(await ev("document.querySelector('[data-target-view=grid]')?.classList.contains('on') && document.querySelectorAll('#view-latency [style]').length===0"));
   await ev("{const s=document.querySelector('#target-family-filter'); s.value='ipv6'; s.dispatchEvent(new Event('change',{bubbles:true}))}");
   await until(()=>ev("document.querySelector('#target-count').textContent.includes('仅看 IPv6')"));
   await ev("{const s=document.querySelector('#target-family-filter'); s.value='all'; s.dispatchEvent(new Event('change',{bubbles:true}))}");
+  await ev("document.querySelector('[data-target-view=table]').click()");
+  await until(()=>ev("document.querySelector('[data-target-view=table]')?.classList.contains('on') && document.querySelector('#target-grid-wrap')?.hidden===true"));
+  await ev("document.querySelector('[data-target-view=grid]').click()");
+  await until(()=>ev("document.querySelector('[data-target-view=grid]')?.classList.contains('on') && document.querySelector('#target-table-wrap')?.hidden===true"));
   await ev("document.querySelector('#target-more summary').click()");
   await until(()=>ev("document.querySelector('#target-more').open && getComputedStyle(document.querySelector('#target-more .more-pop')).display!=='none'"));
   await ev("document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))");
@@ -574,6 +581,13 @@ async function main(){
   const cnTarget=await api('/api/admin/targets',{name:'四川电信测试',category:'cn',region:'四川',carrier:'电信',host:'127.0.0.1',port:portNum,trace_enabled:true});
   const cuTarget=await api('/api/admin/targets',{name:'四川联通实时测试',category:'cn',region:'四川',carrier:'联通',host:'127.0.0.1',port:portNum});
   const intlTarget=await api('/api/admin/targets',{name:'AWS 东京',category:'intl',region:'亚洲',carrier:'AWS',host:'127.0.0.1',port:portNum});
+  await ev("setView('latency',false,false); loadLatencyTargets()");
+  await until(()=>ev("document.querySelectorAll('#target-grid-body .tgt-prov-box').length>=1 && document.querySelectorAll('#target-grid-body .tgt-intl-chip').length>=1"));
+  assert(await ev("document.querySelector('#target-grid-body .tgt-prov-toggle .tbl-check')?.classList.contains('is-checked') && document.querySelectorAll('#view-latency [style]').length===0"));
+  await ev("document.querySelector('[data-target-preset=\"cn-none\"]').click()");
+  await until(async()=>(await api('/api/admin/targets')).targets.filter(t=>t.category==='cn'&&t.enabled).length===0);
+  await ev("document.querySelector('[data-target-preset=\"cn-all\"]').click()");
+  await until(async()=>(await api('/api/admin/targets')).targets.filter(t=>t.category==='cn'&&t.enabled).length===2);
   const allTargets=(await api('/api/admin/targets')).targets;
   const customTask=allTargets.find(t=>t.category==='custom'&&t.name==='FAC-TW');
   assert(customTask,'Expected custom task FAC-TW');
@@ -1546,7 +1560,8 @@ c.commit();c.close()`,path.join(dir,'test.sqlite3'),String(id),String(nowSec)]);
    '  };',
    '  window.addEventListener("message", (e) => {',
    '    if (e.origin === window.location.origin && e.data && e.data.type === "pulse:sso-ready") {',
-   '      void window.__pollNow();',
+   '      if (new URLSearchParams(window.location.search).get("tab") === "singbox") void window.__pollSb();',
+   '      else void window.__pollNow();',
    '    }',
    '  });',
    '  window.__setView = function(mode) {',
@@ -1574,8 +1589,66 @@ c.commit();c.close()`,path.join(dir,'test.sqlite3'),String(id),String(nowSec)]);
    '    await window.__pollNow();',
    '    return { status: res.status, elapsed };',
    '  };',
-   '  window.setInterval(() => { void window.__pollNow(); }, 10000);',
-   '  void window.__pollNow();',
+   '  window.__sbCreateOpen = false;',
+   '  window.__renderSingBox = function(users, nodes) {',
+   '    window.__sbUsers = users || [];',
+   '    window.__sbNodes = nodes || [];',
+   '    const root = document.getElementById("root");',
+   '    let html = "<div class=\'management-page singbox-management\'>" +',
+   '      "<div class=\'page-head\'><h1>节点</h1><button type=\'button\' class=\'btn primary\' id=\'sb-open-create\'>创建节点</button></div>" +',
+   '      "<section class=\'sb-section\'><header class=\'sb-section-head\'><h2>面板创建<b>" + window.__sbUsers.length + "</b></h2>" +',
+   '      "<button type=\'button\' class=\'icon-btn\' aria-label=\'刷新\'>↻</button></header>" +',
+   '      "<div class=\'sb-grid\'>";',
+   '    for (const u of window.__sbUsers) {',
+   '      html += "<article class=\'sb-card\' data-test-sb=\'" + u.id + "\'><header class=\'sb-card-head\'>" +',
+   '        "<div class=\'sb-card-title\'><h3>" + esc(u.name) + "</h3>" +',
+   '        "<span class=\'sb-where\'>" + esc(u.node_name || "Node") + " · <code>:" + u.port + "</code> · VLESS</span></div></header></article>";',
+   '    }',
+   '    html += "</div></section>";',
+   '    if (window.__sbCreateOpen) {',
+   '      const activeId = window.__sbPickNode || (window.__sbNodes[0] && window.__sbNodes[0].id) || 10;',
+   '      html += "<div class=\'modal-backdrop\'><div class=\'modal\' role=\'dialog\'><h2>创建节点</h2>" +',
+   '        "<form class=\'dialog-form\' id=\'sb-create-form\'>" +',
+   '        "<label>节点名称<input id=\'sb-in-name\' value=\'HK-v6-A\'></label>" +',
+   '        "<div class=\'field\'><span class=\'field-label\'>部署到哪台机器</span><div class=\'choice-grid machines\'>";',
+   '      for (const n of window.__sbNodes) {',
+   '        html += "<button type=\'button\' data-nid=\'" + n.id + "\' class=\'" + (n.id === activeId ? "active" : "") + "\'><span class=\'choice-name\'>" + esc(n.name) + "</span></button>";',
+   '      }',
+   '      html += "</div></div><div class=\'modal-actions\'><button class=\'btn primary\' type=\'submit\'>创建并部署</button></div></form></div></div>";',
+   '    }',
+   '    html += "</div>";',
+   '    root.innerHTML = html;',
+   '    root.querySelector("#sb-open-create")?.addEventListener("click", () => { window.__sbCreateOpen = true; window.__renderSingBox(window.__sbUsers, window.__sbNodes); });',
+   '    root.querySelector("button[aria-label=\'刷新\']")?.addEventListener("click", () => { void window.__pollSb(); });',
+   '    for (const b of root.querySelectorAll(".choice-grid.machines button")) {',
+   '      b.addEventListener("click", () => { window.__sbPickNode = Number(b.getAttribute("data-nid")); window.__renderSingBox(window.__sbUsers, window.__sbNodes); });',
+   '    }',
+   '    root.querySelector("#sb-create-form")?.addEventListener("submit", async (ev) => {',
+   '      ev.preventDefault();',
+   '      const nm = root.querySelector("#sb-in-name").value;',
+   '      const nid = window.__sbPickNode || (window.__sbNodes[0] && window.__sbNodes[0].id) || 10;',
+   '      await fetch("/fl/api/singbox/users", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ node_id: nid, name: nm, protocol: "vless-reality", port: 0, quota_bytes: 107374182400 }) });',
+   '      window.__sbCreateOpen = false;',
+   '      await window.__pollSb();',
+   '    });',
+   '  };',
+   '  window.__pollSb = async function() {',
+   '    const [uRes, nRes] = await Promise.all([fetch("/fl/api/singbox/users"), fetch("/fl/api/nodes")]);',
+   '    if (uRes.status === 401 || nRes.status === 401) {',
+   '      if (window.parent !== window) window.parent.postMessage({ type: "pulse:flux-need-sso" }, window.location.origin);',
+   '      return;',
+   '    }',
+   '    if (!uRes.ok || !nRes.ok) return;',
+   '    const [users, nodes] = await Promise.all([uRes.json(), nRes.json()]);',
+   '    window.__renderSingBox(users, nodes);',
+   '  };',
+   '  const isSbTab = () => new URLSearchParams(window.location.search).get("tab") === "singbox";',
+   '  if (isSbTab()) {',
+   '    void window.__pollSb();',
+   '  } else {',
+   '    window.setInterval(() => { void window.__pollNow(); }, 10000);',
+   '    void window.__pollNow();',
+   '  }',
    '})();',
    '""".strip().encode("utf-8")',
    'class E2EForwarderHandler(tfo.StatefulMockForwarderHandler):',
@@ -1605,6 +1678,36 @@ c.commit();c.close()`,path.join(dir,'test.sqlite3'),String(id),String(nowSec)]);
    '            if "next_apply_error" in cfg:',
    '                self.server.apply_errors[int(cfg["route_id"])] = str(cfg["next_apply_error"])',
    '            return self._reply(200, {"apply_calls": len(self.server.apply_calls), "captured": self.server.stale_captured.is_set()})',
+   '        if u.path == "/api/nodes" and self.command == "GET":',
+   '            return self._reply(200, [{"id": 10, "name": "HK-Edge", "host": "198.51.100.10", "ipv6_address": "2001:db8:10::99", "ipv6_entry": "", "status": "online"}])',
+   '        if u.path == "/api/singbox/users":',
+   '            if self.command == "GET":',
+   '                return self._reply(200, list(self.server.sb_users.values()))',
+   '            if self.command == "POST":',
+   '                ln = int(self.headers.get("Content-Length") or "0")',
+   '                body = json.loads(self.rfile.read(ln).decode("utf-8") or "{}")',
+   '                self.server.sb_seq += 1',
+   '                uid = self.server.sb_seq',
+   '                rec = {"id": uid, "node_id": int(body.get("node_id") or 10), "node_name": "HK-Edge", "name": body["name"], "protocol": body.get("protocol", "vless-reality"), "port": 31000 + uid, "enabled": True, "source": "managed", "status": "running", "base_quota_bytes": int(body.get("quota_bytes") or 0), "top_up_bytes": 0, "used_in": 0, "used_out": 0, "period_days": 30, "expires_at": "2027-01-15T00:00:00Z"}',
+   '                self.server.sb_users[uid] = rec',
+   '                return self._reply(201, rec)',
+   '        if u.path.startswith("/api/singbox/users/"):',
+   '            parts = u.path[len("/api/singbox/users/"):].split("/")',
+   '            uid = int(parts[0])',
+   '            act = parts[1] if len(parts) > 1 else ""',
+   '            rec = self.server.sb_users.get(uid)',
+   '            if not rec: return self._reply(404, {"error": "not found"})',
+   '            ln = int(self.headers.get("Content-Length") or "0")',
+   '            raw = self.rfile.read(ln) if ln > 0 else b"{}"',
+   '            if self.command == "DELETE" and not act:',
+   '                del self.server.sb_users[uid]',
+   '                return self._reply(200, {"ok": True})',
+   '            if self.command == "POST" and act == "expiry":',
+   '                rec["expires_at"] = json.loads(raw.decode("utf-8"))["expires_at"]',
+   '                return self._reply(200, {"ok": True})',
+   '            if self.command == "POST" and act == "top-up":',
+   '                rec["top_up_bytes"] += int(json.loads(raw.decode("utf-8"))["bytes"])',
+   '                return self._reply(200, {"ok": True})',
    '        if not u.path.startswith("/api/") and not u.path.startswith("/sub/"):',
    '            html = b"<!doctype html><html><head><meta charset=\\"utf-8\\"><title>FluxLite</title></head><body><div id=\\"root\\"></div><script src=\\"/fl/assets/mock-routes.js\\"></script></body></html>"',
    '            return self._reply(200, html, content_type="text/html; charset=utf-8")',
@@ -1612,6 +1715,9 @@ c.commit();c.close()`,path.join(dir,'test.sqlite3'),String(id),String(nowSec)]);
    '    do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = handle_all',
    'fwd = tfo.StatefulMockForwarder()',
    'fwd.RequestHandlerClass = E2EForwarderHandler',
+   'fwd.nodes[10]["ipv6_address"] = "2001:db8:10::99"',
+   'fwd.sb_seq = 1',
+   'fwd.sb_users = {1: {"id": 1, "node_id": 10, "node_name": "HK-Edge", "name": "Seed-v4", "protocol": "vless-reality", "port": 31001, "enabled": True, "source": "managed", "status": "running", "base_quota_bytes": 107374182400, "top_up_bytes": 0, "used_in": 0, "used_out": 0, "period_days": 30, "expires_at": "2027-01-10T00:00:00Z"}}',
    'fwd.stale_captured = threading.Event()',
    'fwd.stale_release = threading.Event()',
    'fwd.apply_delay_sec = 0.70',
@@ -1707,14 +1813,45 @@ c.commit();c.close()`,path.join(dir,'test.sqlite3'),String(id),String(nowSec)]);
     doc.querySelectorAll('[style]').length===0 && document.querySelectorAll('[style]').length===0;
   })()`));
 
-  // 5. Stripped ?embed=1 inside iframe self-heals from parent hash, and top-level /fl/ bounces back to /admin#fl-*
+  // 5. Stripped ?embed=1 inside iframe self-heals from parent hash, sing-box IPv6 creation & batch portal work without inline styles, and top-level /fl/ bounces back
   await ev("document.querySelector('[data-view=\"fl-singbox\"]').click();document.querySelector('#flux-frame').src='/fl/'");
   await until(()=>ev(`(()=>{
    const win=document.querySelector('#flux-frame')?.contentWindow;
-   if(!win||!win.__pulseFluxEmbedHookInstalled)return false;
+   const doc=document.querySelector('#flux-frame')?.contentDocument;
+   if(!win||!win.__pulseFluxEmbedHookInstalled||!doc)return false;
    const sp=new URLSearchParams(win.location.search);
-   return sp.get('embed')==='1' && sp.get('tab')==='singbox' && !!sp.get('brand');
+   return sp.get('embed')==='1' && sp.get('tab')==='singbox' && !!sp.get('brand') && !!doc.querySelector('.singbox-management .sb-card[data-pulse-sb-id="1"]');
   })()`));
+  // Open create dialog, pick IPv6 + NAT external port 46088, submit, and verify IPv6 badge
+  await ev("document.querySelector('#flux-frame').contentDocument.querySelector('#sb-open-create').click()");
+  await until(()=>ev("!!document.querySelector('#flux-frame').contentDocument.querySelector('.pulse-sb-family-box .pulse-sb-fam-btn[data-fam=\"ipv6\"]')"));
+  await ev(`(()=>{
+   const doc=document.querySelector('#flux-frame').contentDocument;
+   doc.querySelector('.pulse-sb-fam-btn[data-fam="ipv6"]').click();
+   const portIn=doc.querySelector('.pulse-sb-pubport-in');
+   portIn.value='46088';
+   portIn.dispatchEvent(new Event('input',{bubbles:true}));
+   doc.querySelector('#sb-create-form').requestSubmit();
+  })()`);
+  await until(()=>ev(`(()=>{
+   const doc=document.querySelector('#flux-frame').contentDocument;
+   const h3=doc.querySelector('.sb-card[data-pulse-sb-id="2"] h3');
+   return h3?.dataset.pulseSbBadge==='IPv6 · 外:46088' && doc.querySelectorAll('[style]').length===0;
+  })()`));
+  // Toggle batch selection mode, select all 2 nodes, batch extend +30d, then batch delete all
+  await ev("document.querySelector('#flux-frame').contentDocument.querySelector('.pulse-sb-mode-toggle').click()");
+  await until(()=>ev("!!document.querySelector('#flux-frame').contentDocument.querySelector('#pulse-sb-portal .pulse-sb-batch-bar')"));
+  await ev("document.querySelector('#flux-frame').contentDocument.querySelector('#pulse-sb-portal .pulse-sb-bar-left button').click()");
+  await until(()=>ev("document.querySelector('#flux-frame').contentDocument.querySelector('.pulse-sb-bar-count')?.textContent.includes('已选 2 个节点')"));
+  await ev("Array.from(document.querySelector('#flux-frame').contentDocument.querySelectorAll('#pulse-sb-portal .pulse-sb-bar-actions button')).find(b=>b.textContent==='批量延期').click()");
+  await until(()=>ev("!!document.querySelector('#flux-frame').contentDocument.querySelector('#pulse-sb-portal .pulse-sb-modal')"));
+  await ev("document.querySelector('#flux-frame').contentDocument.querySelector('#pulse-sb-portal .pulse-sb-modal-actions .primary').click()");
+  await until(()=>ev("!document.querySelector('#flux-frame').contentDocument.querySelector('#pulse-sb-portal .pulse-sb-modal') && document.querySelector('#notice').textContent.includes('批量顺延 30 天完成：成功 2 个')"));
+  await ev("Array.from(document.querySelector('#flux-frame').contentDocument.querySelectorAll('#pulse-sb-portal .pulse-sb-bar-actions button')).find(b=>b.textContent==='一键删除').click()");
+  await until(()=>ev("!!document.querySelector('#flux-frame').contentDocument.querySelector('#pulse-sb-portal .pulse-sb-modal')"));
+  assert(await ev("document.querySelector('#flux-frame').contentDocument.querySelectorAll('[style]').length===0"), 'Zero inline styles in singbox batch modal');
+  await ev("document.querySelector('#flux-frame').contentDocument.querySelector('#pulse-sb-portal .pulse-sb-modal-actions .pulse-sb-danger-btn').click()");
+  await until(()=>ev("document.querySelector('#flux-frame').contentDocument.querySelectorAll('.sb-card').length===0 && document.querySelector('#notice').textContent.includes('批量删除节点完成：成功 2 个')"));
   await call('Page.navigate',{url:fluxUrls.pulse+'/fl/?tab=singbox'});
   await until(()=>ev("location.pathname==='/admin' && location.hash==='#fl-singbox' && document.querySelector('#app-shell')?.hidden===false && ui.view==='fl-singbox'"));
   console.log('PASS embedded /fl/ instant delete, dual-tombstone anti-resurrection, save-auto-apply, 4-state UX & top-level /fl/ guard');

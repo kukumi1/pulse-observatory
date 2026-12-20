@@ -12,6 +12,7 @@ from flux_bridge import (
     FluxBridgeClient, FluxBridgeError, build_unified_install_command,
     ensure_flux_bridge_schema, reconcile_flux_links,
 )
+from flux_singbox import ensure_singbox_profile_schema
 from flux_orchestrator import FluxRouteOrchestrator, ReservationTimeoutError
 from flux_proxy import (
     FluxCompanionServer, FluxTunnelTracker, handle_flux_proxy,
@@ -1118,6 +1119,7 @@ class PulseServer(ThreadingHTTPServer):
             c.execute("UPDATE observation_targets SET trace_enabled=1 WHERE category='cn' AND trace_enabled=0 AND host LIKE '%.ip.zstaticcdn.com'")
             ensure_rollup_schema(c)
             ensure_traffic_columns_and_backfill(c)
+            ensure_singbox_profile_schema(c)
             if not c.execute("SELECT 1 FROM app_settings WHERE key='migrated_24h_speed_route_v1'").fetchone():
                 for skey in (SPEED_CONFIG_SETTING_KEY, 'route_config'):
                     srow = c.execute('SELECT value FROM app_settings WHERE key=?', (skey,)).fetchone()
@@ -5570,6 +5572,39 @@ class Handler(BaseHTTPRequestHandler):
                         audit(c,'target_create',None,target_name=f"端点「{cfg['name']}」",detail=t_det)
                     self.server.targets_changed()
                     return self.reply(201,{'id':tid})
+            if method=='POST' and path=='/api/admin/targets/batch-toggle':
+                body = self.body()
+                raw_en = body.get('enable_ids') if body.get('enable_ids') is not None else []
+                raw_dis = body.get('disable_ids') if body.get('disable_ids') is not None else []
+                if (not isinstance(raw_en, list) or not isinstance(raw_dis, list)
+                        or len(raw_en) > MAX_TARGETS or len(raw_dis) > MAX_TARGETS
+                        or any(type(x) is not int or x < 1 for x in raw_en)
+                        or any(type(x) is not int or x < 1 for x in raw_dis)):
+                    raise Problem(400, '批量启停参数格式无效')
+                en_set = set(raw_en)
+                dis_set = set(raw_dis) - en_set
+                if not en_set and not dis_set:
+                    return self.reply(200, {'ok': True, 'enabled': 0, 'disabled': 0})
+                with self.server.connection() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    en_cnt = dis_cnt = 0
+                    if en_set:
+                        ph = ','.join('?' for _ in en_set)
+                        en_cnt = c.execute(
+                            f"UPDATE observation_targets SET enabled=1 WHERE category!='custom' AND enabled=0 AND id IN ({ph})",
+                            (*sorted(en_set),),
+                        ).rowcount
+                    if dis_set:
+                        ph = ','.join('?' for _ in dis_set)
+                        dis_cnt = c.execute(
+                            f"UPDATE observation_targets SET enabled=0 WHERE category!='custom' AND enabled=1 AND id IN ({ph})",
+                            (*sorted(dis_set),),
+                        ).rowcount
+                    if en_cnt or dis_cnt:
+                        audit(c, 'target_edit', None, target_name='全球测速点批量启停', detail=f'启用 {en_cnt} · 停用 {dis_cnt}')
+                if en_cnt or dis_cnt:
+                    self.server.targets_changed()
+                return self.reply(200, {'ok': True, 'enabled': en_cnt, 'disabled': dis_cnt})
             if method=='POST' and path=='/api/admin/targets/reorder':
                 body = self.body()
                 mode = body.get('mode', 'manual')

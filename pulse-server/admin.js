@@ -48,7 +48,7 @@ const ui = {
   ctSorting: false,
   ctOverviewInitial: 'none', ctOverviewTouched: false,
   origin: '', loaded: false, editing: null, revoke: null,
-  historyRun: 0, noticeTimer: 0, listRun: 0, auditRun: 0, auditEvents: [], auditQuery: '', auditCategory: 'all', targetRun: 0, targetsLoaded: false, targetFamily: 'all',
+  historyRun: 0, noticeTimer: 0, listRun: 0, auditRun: 0, auditEvents: [], auditQuery: '', auditCategory: 'all', targetRun: 0, targetsLoaded: false, targetFamily: 'all', targetView: 'grid', targetBatchPending: new Map(), targetBatchTimer: 0,
   blockOverview: null, blockRun: 0, blockFilter: 'all', blockDraftTargets: [], blockDetailNodeId: null, blockPollTimers: [],
   overviewData: null, overviewRun: 0, ovGroup: 'all', ovLoadMode: 'combined',
   ovTrafficWin: 'today', ovTrafficManual: false, ovTimer: 0, ovBwModel: null, ovHovering: false,
@@ -64,8 +64,8 @@ const statusNames = new Map([['pending', '等待心跳'], ['online', '在线'], 
 const pageText = {
   overview: ['概览', '全站机器实时负载、集群带宽、流量排行与地区分布。'],
   nodes: ['机器', '维护机器资料、查看运行状态与快捷运维操作。'],
-  latency: ['延迟任务', '管理自定义 TCP / ICMP 延迟任务与全国三网 / 国际拨测端点，供 Agent 按配置持续采集。'],
-  targets: ['观测端点', '配置 IP 质量、单线程测速与路由追踪的周期策略及定向定时预约。'],
+  latency: ['延迟任务', '管理自定义 TCP / ICMP 延迟任务与全球测速点，供 Agent 按配置持续采集。'],
+  targets: ['质量检测', '配置 IP 质量、单线程测速与路由追踪的周期策略及定向定时预约。'],
   block: ['IP 封锁', '从每台机器并发向国内运营商测试点执行 ICMP + TCP 探测，识别正常、部分不通、TCP 阻断与疑似 IP 被墙。'],
   'fl-routes': ['转发链路', '管理链路与转发规则。'],
   'fl-singbox': ['代理节点', '管理代理节点。'],
@@ -81,7 +81,7 @@ const actionNames = new Map([
   ['login','登录'], ['login_failed','登录失败'], ['logout','退出登录'], ['admin_init','初始化管理员账号'], ['admin_profile_update','修改账号资料'], ['admin_password_change','修改登录密码'], ['admin_password_reset','重置随机密码'], ['admin_password_reset_cli','命令行重置密码'], ['admin_sessions_revoke','注销其他设备会话'], ['create','新增机器'], ['node.create','新增机器'], ['node_create','新增机器'],
   ['edit','编辑机器'], ['node.edit','编辑机器'], ['node_edit','编辑机器'], ['node_sort','调整机器排序'], ['batch_publish','批量发布机器'], ['batch_unpublish','批量下架机器'], ['batch_group','批量修改分组'], ['publish','发布机器'], ['node.publish','发布机器'], ['node_publish','发布机器'],
   ['unpublish','下架机器'], ['node.unpublish','下架机器'], ['node_unpublish','下架机器'], ['revoke','撤销凭据'], ['node.revoke','撤销凭据'], ['node_revoke','撤销凭据'],
-  ['enrollment','生成注册令牌'], ['node.enrollment','生成注册令牌'], ['node_enrollment','生成注册令牌'], ['enroll','Agent 注册'], ['agent_enrolled','Agent 已注册'], ['auto_renew','自动续费顺延'], ['delete','删除机器'], ['bgp_trigger','触发 BGP 刷新'], ['report_bgp','查询 BGP 快照'], ['report_ipquality','更新 IP 质量报告'], ['report_trace','导入回程路由'], ['target_create','新增观测端点'], ['target_edit','编辑观测端点'], ['target_delete','删除观测端点'], ['node_custom_targets','调整机器自定义延迟任务'], ['node_overview_latency','设置概览延迟展示'], ['target_sync_zstatic','同步 Zstatic 全国三网'], ['target_sync_intl','同步国际端点'], ['speedtest_trigger','触发单线程测速'], ['speed_config_save','保存测速配置'], ['ipquality_trigger','触发 IP 质量检测'], ['ipquality_config_save','保存 IP 质量配置'], ['benchmark_trigger','触发硬件基准跑分'], ['route_trigger','触发路由追踪'], ['route_config_save','保存路由配置'], ['block_trigger','触发 IP 封锁检测'], ['block_config_save','保存封锁检测配置'], ['task_schedule','创建定时预约任务'], ['task_cancel','取消定时预约任务'], ['scheduled_ipquality_dispatch','定时下发 IP 质量检测'], ['scheduled_speedtest_dispatch','定时下发单线程测速'], ['scheduled_route_dispatch','定时下发路由追踪'], ['scheduled_block_dispatch','定时下发 IP 封锁检测'],
+  ['enrollment','生成注册令牌'], ['node.enrollment','生成注册令牌'], ['node_enrollment','生成注册令牌'], ['enroll','Agent 注册'], ['agent_enrolled','Agent 已注册'], ['auto_renew','自动续费顺延'], ['delete','删除机器'], ['bgp_trigger','触发 BGP 刷新'], ['report_bgp','查询 BGP 快照'], ['report_ipquality','更新 IP 质量报告'], ['report_trace','导入回程路由'], ['target_create','新增测速点'], ['target_edit','编辑测速点'], ['target_delete','删除测速点'], ['node_custom_targets','调整机器自定义延迟任务'], ['node_overview_latency','设置概览延迟展示'], ['target_sync_zstatic','同步 Zstatic 全国三网'], ['target_sync_intl','同步国际端点'], ['speedtest_trigger','触发单线程测速'], ['speed_config_save','保存测速配置'], ['ipquality_trigger','触发 IP 质量检测'], ['ipquality_config_save','保存 IP 质量配置'], ['benchmark_trigger','触发硬件基准跑分'], ['route_trigger','触发路由追踪'], ['route_config_save','保存路由配置'], ['block_trigger','触发 IP 封锁检测'], ['block_config_save','保存封锁检测配置'], ['task_schedule','创建定时预约任务'], ['task_cancel','取消定时预约任务'], ['scheduled_ipquality_dispatch','定时下发 IP 质量检测'], ['scheduled_speedtest_dispatch','定时下发单线程测速'], ['scheduled_route_dispatch','定时下发路由追踪'], ['scheduled_block_dispatch','定时下发 IP 封锁检测'],
   ['alert_config_save','保存告警配置'], ['backup_config_save','保存备份策略'], ['backup_create','创建本地快照'], ['backup_delete','删除本地快照'], ['backup_export_db','导出数据库热备'], ['backup_export_config','导出 JSON 配置包'],
   ['mcp_token_create','创建 MCP 密钥'], ['mcp_token_update','更新 MCP 密钥'], ['mcp_token_revoke','吊销 MCP 密钥'], ['mcp_auth_failed','MCP 鉴权失败'], ['mcp_tool_write','MCP 运维编排'], ['mcp_ssh_exec','MCP 节点 SSH'], ['mcp_ssh_blocked','拦截高危 SSH']
 ]);
@@ -4546,6 +4546,236 @@ function targetFamilyCounts(t){
   const v6=Number.isFinite(t.recent_v6)?t.recent_v6:null;
   return {v4,v6,total:Number(t.recent_samples)||0};
 }
+const TGT_CN_PROVINCES=['四川','重庆','北京','上海','广东','浙江','江苏','天津','河北','山西','内蒙古','辽宁','吉林','黑龙江','安徽','福建','江西','山东','河南','湖北','湖南','广西','海南','贵州','云南','西藏','陕西','甘肃','青海','宁夏','新疆'];
+const TGT_CN_CARRIERS=['电信','联通','移动'];
+const TGT_INTL_GROUPS=[
+  ['aws-asia','AWS · 亚洲'],
+  ['aws-na','AWS · 北美'],
+  ['aws-eu','AWS · 欧洲'],
+  ['aws-other','AWS · 大洋洲 / 中东 / 非洲 / 南美'],
+  ['web','主流网站'],
+  ['cdn','全球 CDN'],
+  ['tg','Telegram 数据中心'],
+  ['mesh','机器互测'],
+  ['other','其他国际测速点'],
+];
+function classifyIntlGroup(t){
+  if(t.category==='mesh')return 'mesh';
+  const car=text(t.carrier), reg=text(t.region);
+  if(car==='AWS'){
+    if(reg==='亚洲')return 'aws-asia';
+    if(reg==='北美')return 'aws-na';
+    if(reg==='欧洲')return 'aws-eu';
+    return 'aws-other';
+  }
+  if(car==='网站')return 'web';
+  if(car==='CDN')return 'cdn';
+  if(car==='Telegram')return 'tg';
+  return 'other';
+}
+function formatTargetSampleSummary(t, fam){
+  const cap=targetFamilyCap(t);
+  const {v4,v6,total}=targetFamilyCounts(t);
+  if(fam==='ipv4')return v4===null?`24h 样本 ${total} 条`:(v4?`24h IPv4 样本 ${v4} 条`:'暂无 IPv4 数据');
+  if(fam==='ipv6')return v6===null?`24h 样本 ${total} 条`:(v6?`24h IPv6 样本 ${v6} 条`:'暂无 IPv6 数据');
+  if(v4===null)return `24h 样本 ${total} 条`;
+  if(cap==='ipv4')return `24h IPv4 样本 ${v4} 条`;
+  if(cap==='ipv6')return `24h IPv6 样本 ${v6} 条`;
+  return `24h 样本 v4 ${v4} · v6 ${v6}`;
+}
+function setCheckVisual(el, enabledCount, totalCount){
+  el.classList.toggle('is-checked',totalCount>0&&enabledCount===totalCount);
+  el.classList.toggle('is-mixed',enabledCount>0&&enabledCount<totalCount);
+}
+function queueTargetBatchToggle(changes, toastMsg='', immediate=false){
+  if(!changes.length)return;
+  const byId=new Map(ui.targets.map(t=>[t.id,t]));
+  let mutated=false;
+  for(const [id,nextEnabled] of changes){
+    const item=byId.get(id);
+    if(!item||item.category==='custom'||Boolean(item.enabled)===Boolean(nextEnabled))continue;
+    if(!ui.targetBatchPending.has(id)){
+      ui.targetBatchPending.set(id,{prev:Boolean(item.enabled),next:Boolean(nextEnabled)});
+    }else{
+      ui.targetBatchPending.get(id).next=Boolean(nextEnabled);
+    }
+    item.enabled=Boolean(nextEnabled);
+    mutated=true;
+  }
+  if(!mutated)return;
+  renderTargets();
+  writeAdminSnap('targets',ui.targets);
+  if(toastMsg)tell(toastMsg);
+  clearTimeout(ui.targetBatchTimer);
+  if(immediate){
+    void flushTargetBatchToggle();
+  }else{
+    ui.targetBatchTimer=setTimeout(()=>void flushTargetBatchToggle(),220);
+  }
+}
+async function flushTargetBatchToggle(){
+  clearTimeout(ui.targetBatchTimer);
+  ui.targetBatchTimer=0;
+  if(!ui.targetBatchPending.size)return;
+  const snapshot=new Map(ui.targetBatchPending);
+  ui.targetBatchPending.clear();
+  const enableIds=[], disableIds=[];
+  for(const [id,st] of snapshot.entries()){
+    if(st.prev===st.next)continue;
+    if(st.next)enableIds.push(id);
+    else disableIds.push(id);
+  }
+  if(!enableIds.length&&!disableIds.length)return;
+  try{
+    await api('/api/admin/targets/batch-toggle',{body:{enable_ids:enableIds,disable_ids:disableIds}});
+  }catch(err){
+    if(err?.silent)return;
+    const byId=new Map(ui.targets.map(t=>[t.id,t]));
+    for(const [id,st] of snapshot.entries()){
+      const cur=byId.get(id);
+      if(cur&&!ui.targetBatchPending.has(id))cur.enabled=st.prev;
+    }
+    renderTargets();
+    writeAdminSnap('targets',ui.targets);
+    tell(`测速点状态未保存，已恢复：${err?.message||'网络异常'}`,true);
+  }
+}
+function renderTargetsGrid(items, fam){
+  const host=$('target-grid-body');
+  if(!host)return;
+  host.replaceChildren();
+  if(!items.length)return;
+  const frag=document.createDocumentFragment();
+  const cnItems=items.filter(t=>t.category==='cn');
+  const otherItems=items.filter(t=>t.category!=='cn');
+  if(cnItems.length){
+    const sec=make('section',undefined,'tgt-sec-block');
+    const cnEn=cnItems.filter(t=>t.enabled).length;
+    const head=make('div',undefined,'tgt-sec-head');
+    const toggleAll=make('button',undefined,'tgt-grp-toggle');
+    toggleAll.type='button';
+    const allChk=make('span',undefined,'tbl-check');
+    setCheckVisual(allChk,cnEn,cnItems.length);
+    const titleTxt=make('strong','国内三网测速点');
+    const metaTxt=make('span',`已启用 ${cnEn} / ${cnItems.length}`,'tgt-sec-meta');
+    toggleAll.append(allChk,titleTxt,metaTxt);
+    toggleAll.setAttribute('aria-pressed',String(cnEn===cnItems.length));
+    toggleAll.addEventListener('click',()=>{
+      const want=cnEn<cnItems.length;
+      queueTargetBatchToggle(cnItems.map(t=>[t.id,want]),want?`已启用当前筛选的 ${cnItems.length} 个国内测速点。`:`已停用当前筛选的 ${cnItems.length} 个国内测速点。`,true);
+    });
+    const hint=make('span','点击省份可一键全选三网，点击运营商可单独开关','tgt-sec-hint muted');
+    head.append(toggleAll,hint);
+    const grid=make('div',undefined,'speed-cfg-grid tgt-cn-grid');
+    const byProv=new Map();
+    for(const t of cnItems){
+      const p=text(t.region)||text(t.name)||'其他';
+      if(!byProv.has(p))byProv.set(p,[]);
+      byProv.get(p).push(t);
+    }
+    const orderedProvs=[...TGT_CN_PROVINCES.filter(p=>byProv.has(p)),...[...byProv.keys()].filter(p=>!TGT_CN_PROVINCES.includes(p)).sort((a,b)=>a.localeCompare(b,'zh-CN'))];
+    for(const prov of orderedProvs){
+      const list=byProv.get(prov);
+      list.sort((a,b)=>{
+        const ia=TGT_CN_CARRIERS.indexOf(text(a.carrier)), ib=TGT_CN_CARRIERS.indexOf(text(b.carrier));
+        return (ia<0?99:ia)-(ib<0?99:ib)||text(a.name).localeCompare(text(b.name),'zh-CN');
+      });
+      const box=make('div',undefined,'speed-prov-box tgt-prov-box');
+      const provEn=list.filter(t=>t.enabled).length;
+      const pBtn=make('button',undefined,'tgt-prov-toggle');
+      pBtn.type='button';
+      pBtn.title=`点击${provEn<list.length?'全选':'停用'} ${prov} 全部三网（已启用 ${provEn}/${list.length}）`;
+      pBtn.setAttribute('aria-pressed',String(provEn===list.length));
+      const chk=make('span',undefined,'tbl-check');
+      setCheckVisual(chk,provEn,list.length);
+      pBtn.append(chk,make('strong',prov));
+      pBtn.addEventListener('click',()=>{
+        const want=provEn<list.length;
+        queueTargetBatchToggle(list.map(t=>[t.id,want]),`${prov}三网已${want?'全部启用':'全部停用'}。`);
+      });
+      const btns=make('div',undefined,'speed-prov-btns');
+      for(const t of list){
+        const label=text(t.carrier)||text(t.name).replace(prov,'')||'端点';
+        const b=make('button',label,'speed-chip'+(t.enabled?' on':''));
+        b.type='button';
+        b.setAttribute('aria-pressed',String(Boolean(t.enabled)));
+        b.title=`${t.name} · ${formatTargetSampleSummary(t,fam)}`;
+        b.addEventListener('click',()=>{
+          const want=!t.enabled;
+          queueTargetBatchToggle([[t.id,want]],`${t.name}已${want?'启用':'停用'}。`);
+        });
+        btns.append(b);
+      }
+      box.append(pBtn,btns);
+      grid.append(box);
+    }
+    sec.append(head,grid);
+    frag.append(sec);
+  }
+  if(otherItems.length){
+    const sec=make('section',undefined,'tgt-sec-block');
+    const intlEn=otherItems.filter(t=>t.enabled).length;
+    const head=make('div',undefined,'tgt-sec-head');
+    const toggleAll=make('button',undefined,'tgt-grp-toggle');
+    toggleAll.type='button';
+    const allChk=make('span',undefined,'tbl-check');
+    setCheckVisual(allChk,intlEn,otherItems.length);
+    toggleAll.append(allChk,make('strong','国际及全球服务测速点'),make('span',`已启用 ${intlEn} / ${otherItems.length}`,'tgt-sec-meta'));
+    toggleAll.setAttribute('aria-pressed',String(intlEn===otherItems.length));
+    toggleAll.addEventListener('click',()=>{
+      const want=intlEn<otherItems.length;
+      queueTargetBatchToggle(otherItems.map(t=>[t.id,want]),want?`已启用当前筛选的 ${otherItems.length} 个国际测速点。`:`已停用当前筛选的 ${otherItems.length} 个国际测速点。`,true);
+    });
+    head.append(toggleAll,make('span','按区域与服务分组，点击组名可整组勾选','tgt-sec-hint muted'));
+    const groupsWrap=make('div',undefined,'tgt-intl-groups');
+    const grouped=new Map();
+    for(const t of otherItems){
+      const gk=classifyIntlGroup(t);
+      if(!grouped.has(gk))grouped.set(gk,[]);
+      grouped.get(gk).push(t);
+    }
+    for(const [gk,gLabel] of TGT_INTL_GROUPS){
+      const list=grouped.get(gk);
+      if(!list||!list.length)continue;
+      const gCard=make('div',undefined,'tgt-intl-group');
+      const gEn=list.filter(t=>t.enabled).length;
+      const gHead=make('div',undefined,'tgt-grp-head');
+      const gBtn=make('button',undefined,'tgt-grp-toggle');
+      gBtn.type='button';
+      gBtn.setAttribute('aria-pressed',String(gEn===list.length));
+      const gChk=make('span',undefined,'tbl-check');
+      setCheckVisual(gChk,gEn,list.length);
+      gBtn.append(gChk,make('strong',gLabel),make('span',`${gEn}/${list.length}`,'tgt-sec-meta'));
+      gBtn.addEventListener('click',()=>{
+        const want=gEn<list.length;
+        queueTargetBatchToggle(list.map(t=>[t.id,want]),`${gLabel}已${want?'全部启用':'全部停用'}。`);
+      });
+      gHead.append(gBtn);
+      const chipGrid=make('div',undefined,'tgt-chip-grid');
+      for(const t of list){
+        const peer=t.peer_node_id?nodeById(t.peer_node_id):null;
+        const disp=t.category==='mesh'?(peer?`${t.name} → ${peer.name}`:t.name):t.name;
+        const b=make('button',undefined,'speed-chip tgt-intl-chip'+(t.enabled?' on':''));
+        b.type='button';
+        b.setAttribute('aria-pressed',String(Boolean(t.enabled)));
+        b.title=`${disp} (${[t.region,t.carrier].filter(Boolean).join(' · ')||'国际'}) · ${formatTargetSampleSummary(t,fam)}`;
+        const mark=make('i',t.enabled?'✓':'','tgt-chip-mark');
+        mark.setAttribute('aria-hidden','true');
+        b.append(mark,make('span',disp));
+        b.addEventListener('click',()=>{
+          const want=!t.enabled;
+          queueTargetBatchToggle([[t.id,want]],`${t.name}已${want?'启用':'停用'}。`);
+        });
+        chipGrid.append(b);
+      }
+      gCard.append(gHead,chipGrid);
+      groupsWrap.append(gCard);
+    }
+    sec.append(head,groupsWrap);
+    frag.append(sec);
+  }
+  host.append(frag);
+}
 function renderTargets(){
   const cat=$('target-category-filter').value;
   const fam=$('target-family-filter')?.value||'all';
@@ -4553,14 +4783,28 @@ function renderTargets(){
   const catalogItems=ui.targets.filter(t=>t.category!=='custom');
   const famOk=t=>{const cap=targetFamilyCap(t);return fam==='all'||cap==='dual'||cap===fam;};
   const items=catalogItems.filter(t=>(cat==='all'||t.category===cat)&&famOk(t)&&(!q||[t.name,t.region,t.carrier,t.host].join(' ').toLowerCase().includes(q)));
+  const cnAll=catalogItems.filter(t=>t.category==='cn').length;
+  const intlAll=catalogItems.filter(t=>t.category==='intl').length;
   const cnTotal=catalogItems.filter(t=>t.category==='cn'&&t.enabled).length;
   const intlTotal=catalogItems.filter(t=>t.category==='intl'&&t.enabled).length;
   const famLabel=fam==='ipv4'?' · 仅看 IPv4':fam==='ipv6'?' · 仅看 IPv6':'';
   $('target-count').textContent=ui.targetsLoaded
-    ?`共 ${catalogItems.length} 个端点（国内 ${cnTotal} · 国际 ${intlTotal} · 当前显示 ${items.length}${famLabel}）· Agent 自动分别测量 IPv4 与 IPv6`
-    :'正在读取端点目录…';
+    ?`共 ${catalogItems.length} 个测速点（国内 ${cnTotal}/${cnAll} · 国际 ${intlTotal}/${intlAll} · 当前显示 ${items.length}${famLabel}）· Agent 自动分别测量 IPv4 与 IPv6`
+    :'正在读取全球测速点…';
+  const isGrid=ui.targetView!=='table';
+  const gridWrap=$('target-grid-wrap'), tableWrap=$('target-table-wrap');
+  if(gridWrap)gridWrap.hidden=!isGrid||!items.length;
+  if(tableWrap)tableWrap.hidden=isGrid||!items.length;
+  document.querySelectorAll('[data-target-view]').forEach(btn=>{
+    const on=(btn.dataset.targetView==='table')===(!isGrid);
+    btn.classList.toggle('on',on);
+    btn.setAttribute('aria-pressed',String(on));
+  });
   const body=$('target-rows'); body.replaceChildren();
-  empty($('target-empty'),items.length?'':!ui.targetsLoaded?'正在读取端点目录…':catalogItems.length?'当前筛选条件下暂无端点。':'尚未配置观测端点。点击右上角「更多 → 更新国内三网目录」一键导入 31 省三网双栈节点，或点击「＋ 新增端点」手动添加。');
+  empty($('target-empty'),items.length?'':!ui.targetsLoaded?'正在读取全球测速点…':catalogItems.length?'当前筛选条件下暂无测速点。':'尚未配置全球测速点。点击右上角「更多 → 更新国内三网目录」一键导入 31 省三网双栈节点，或点击「＋ 新增测速点」手动添加。');
+  if(isGrid){
+    renderTargetsGrid(items,fam);
+  }
   const frag=document.createDocumentFragment();
   for(const t of items){
     const row=make('tr');
@@ -4569,20 +4813,12 @@ function renderTargets(){
     const nameTd=make('td'); nameTd.append(make('strong',t.name),t.trace_enabled?make('span',' · 含回程追踪','cell-sub'):make('span',''));
     const catTd=make('td'); catTd.append(make('span',targetCategories[t.category]||t.category),make('span',sub||'—','cell-sub'));
     const hostTd=make('td'); hostTd.append(make('span',`${t.host}:${t.port}`));
-    const cap=targetFamilyCap(t);
-    const {v4,v6,total}=targetFamilyCounts(t);
-    let sampleText;
-    if(fam==='ipv4')sampleText=v4===null?`24h 样本 ${total} 条`:(v4?`24h IPv4 样本 ${v4} 条`:'暂无 IPv4 数据');
-    else if(fam==='ipv6')sampleText=v6===null?`24h 样本 ${total} 条`:(v6?`24h IPv6 样本 ${v6} 条`:'暂无 IPv6 数据');
-    else if(v4===null)sampleText=`24h 样本 ${total} 条`;
-    else if(cap==='ipv4')sampleText=`24h IPv4 样本 ${v4} 条`;
-    else if(cap==='ipv6')sampleText=`24h IPv6 样本 ${v6} 条`;
-    else sampleText=`24h 样本 v4 ${v4} · v6 ${v6}`;
+    const sampleText=formatTargetSampleSummary(t,fam);
     const stTd=make('td'); stTd.append(make('span',t.enabled?'已启用':'已停用','badge '+(t.enabled?'active':'neutral')),make('span',sampleText,'cell-sub'));
     const actTd=make('td'); const grp=make('div',undefined,'row-actions');
     const editBtn=make('button','编辑','btn small'); editBtn.type='button'; editBtn.addEventListener('click',()=>openTargetDialog(t));
-    const toggleBtn=make('button',t.enabled?'停用':'启用','btn small'); toggleBtn.type='button'; toggleBtn.addEventListener('click',()=>mutateTargetOptimistic(t,'toggle',t.enabled?'端点已停用。':'端点已启用。'));
-    const delBtn=make('button','删除','btn small danger-link'); delBtn.type='button'; delBtn.addEventListener('click',()=>mutateTargetOptimistic(t,'delete','观测端点已删除。'));
+    const toggleBtn=make('button',t.enabled?'停用':'启用','btn small'); toggleBtn.type='button'; toggleBtn.addEventListener('click',()=>mutateTargetOptimistic(t,'toggle',t.enabled?'测速点已停用。':'测速点已启用。'));
+    const delBtn=make('button','删除','btn small danger-link'); delBtn.type='button'; delBtn.addEventListener('click',()=>mutateTargetOptimistic(t,'delete','测速点已删除。'));
     grp.append(editBtn,toggleBtn,delBtn); actTd.append(grp);
     row.append(nameTd,catTd,hostTd,stTd,actTd); frag.append(row);
   }
@@ -5060,7 +5296,7 @@ async function loadTargets(){
 }
 function openTargetDialog(t=null){
   ui.editingTarget=t?t.id:null;
-  $('target-dialog-title').textContent=t?`编辑观测端点 · #${t.id}`:'新增观测端点';
+  $('target-dialog-title').textContent=t?`编辑测速点 · #${t.id}`:'新增测速点';
   const f=$('target-form'); f.reset(); empty($('target-form-error'),'');
   f.elements.namedItem('category').value=t?t.category:'cn';
   syncTargetFormFields();
@@ -5080,6 +5316,35 @@ $('target-category').addEventListener('change',syncTargetFormFields);
 $('target-category-filter').addEventListener('change',renderTargets);
 $('target-family-filter')?.addEventListener('change',renderTargets);
 $('target-search')?.addEventListener('input',renderTargets);
+document.querySelectorAll('[data-target-view]').forEach(btn=>btn.addEventListener('click',()=>{
+  ui.targetView=btn.dataset.targetView==='table'?'table':'grid';
+  const latPanel=document.querySelector('[data-collapse-panel="latency"]');
+  if(latPanel&&latPanel.classList.contains('is-collapsed')){
+    document.querySelector('.panel-toggle-btn[data-panel-toggle="latency"]')?.click();
+  }
+  renderTargets();
+}));
+document.querySelectorAll('[data-target-preset]').forEach(btn=>btn.addEventListener('click',()=>{
+  const p=btn.dataset.targetPreset;
+  const cnList=ui.targets.filter(t=>t.category==='cn');
+  const intlList=ui.targets.filter(t=>t.category==='intl');
+  if(p==='cn-all'){
+    queueTargetBatchToggle(cnList.map(t=>[t.id,true]),`国内三网共 ${cnList.length} 个测速点已全部启用。`,true);
+  }else if(p==='cn-none'){
+    queueTargetBatchToggle(cnList.map(t=>[t.id,false]),'国内三网测速点已全部停用。',true);
+  }else if(p==='cn-sc-cq'||p==='cn-bsg'||p==='cn-top5'){
+    const keep=new Set(p==='cn-sc-cq'?['四川','重庆']:p==='cn-bsg'?['北京','上海','广东']:['四川','重庆','北京','上海','广东']);
+    const label=p==='cn-sc-cq'?'川渝三网':p==='cn-bsg'?'北上广三网':'重点 5 省三网';
+    queueTargetBatchToggle(cnList.map(t=>[t.id,keep.has(text(t.region))]),`国内测速点已切换为「${label}」。`,true);
+  }else if(p==='intl-all'){
+    queueTargetBatchToggle(intlList.map(t=>[t.id,true]),`国际共 ${intlList.length} 个测速点已全部启用。`,true);
+  }else if(p==='intl-none'){
+    queueTargetBatchToggle(intlList.map(t=>[t.id,false]),'国际测速点已全部停用。',true);
+  }else if(p==='intl-rec'){
+    const keepGroups=new Set(['aws-asia','web','tg']);
+    queueTargetBatchToggle(intlList.map(t=>[t.id,keepGroups.has(classifyIntlGroup(t))]),'国际测速点已切换为「常用推荐（亚太 + 网站 + Telegram）」。',true);
+  }
+}));
 document.addEventListener('pointerdown',e=>{
   const m=$('target-more');
   if(m&&m.open&&!m.contains(e.target))m.open=false;
@@ -5365,7 +5630,7 @@ async function saveIpqConfig(triggerAll, btn, clearKeys=[]){
     }
     const res=await api('/api/admin/ipquality/config',{body:{interval,enabled:true,keys,clear_keys:clearKeys,trigger_all:triggerAll}});
     if(res.config)applyIpqConfigData(res.config);
-    tell(triggerAll?`IP 质量配置已保存，并向 ${res.triggered||0} 台节点下发立即检测。`:'IP 质量免费 API Key 与周期配置已保存。');
+    tell(triggerAll?`IP 质量配置已保存，并向 ${res.triggered||0} 台节点下发立即检测。`:'IP 质量检测配置已保存。');
   });
 }
 $('ipq-cfg-save')?.addEventListener('click',()=>saveIpqConfig(false,$('ipq-cfg-save')));

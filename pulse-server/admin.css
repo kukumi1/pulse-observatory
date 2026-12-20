@@ -292,6 +292,28 @@ a{color:inherit}h1,h2,h3,p{margin:0}h1{font-size:clamp(22px,2.4vw,28px);font-wei
 .speed-chip:hover:not(:disabled){border-color:#74b9a3;color:#0f6c54}
 .speed-chip.on{background:#e2f4ed;border-color:#158062;color:#0f6c54;font-weight:600}
 .speed-chip:disabled{opacity:.4;cursor:not-allowed}
+.tgt-grid-wrap{display:grid;gap:12px}
+.target-preset-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:8px 10px;border:1px solid #e2ebe6;border-radius:10px;background:#f8fbf9}
+.tgt-preset-label{font-size:11.5px;font-weight:700;color:#3d554c;margin-right:2px}
+.tgt-preset-sep{width:1px;height:16px;background:#d6e2dc;margin:0 4px}
+.tgt-grid-body{display:grid;gap:14px}
+.tgt-sec-block{display:grid;gap:9px}
+.tgt-sec-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.tgt-sec-hint{font-size:11.5px}
+.tgt-sec-meta{padding:1px 7px;border-radius:999px;background:#eaf4ef;color:#11644b;font-size:11px;font-weight:700}
+.tgt-grp-toggle,.tgt-prov-toggle{display:inline-flex;align-items:center;gap:7px;padding:0;border:0;background:transparent;color:inherit;cursor:pointer;text-align:left}
+.tgt-grp-toggle strong{font-size:13px;font-weight:700;color:#152520}
+.tgt-grp-toggle:hover strong,.tgt-prov-toggle:hover strong{color:var(--brand)}
+.tgt-prov-box{padding:6px 8px}
+.tgt-prov-toggle{min-width:0}
+.tgt-prov-toggle .tbl-check,.tgt-grp-toggle .tbl-check{width:16px;height:16px;border-radius:4px;flex:none}
+.tgt-intl-groups{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:10px}
+.tgt-intl-group{display:grid;gap:8px;padding:10px 11px;border:1px solid var(--line,#dde6e2);border-radius:11px;background:#fafcfb;align-content:start}
+.tgt-grp-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.tgt-chip-grid{display:flex;flex-wrap:wrap;gap:5px}
+.tgt-intl-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 8px}
+.tgt-chip-mark{font-style:normal;font-size:10.5px;font-weight:800;line-height:1}
+.tgt-intl-chip:not(.on) .tgt-chip-mark{display:none}
 .ipq-key-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:10px}
 .route-cfg-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:8px}
 .route-cfg-checks{display:flex;align-items:center;gap:18px;flex-wrap:wrap;margin-top:12px;padding-top:10px;border-top:1px solid #e6efe9}
@@ -936,7 +958,14 @@ a{color:inherit}h1,h2,h3,p{margin:0}h1{font-size:clamp(22px,2.4vw,28px);font-wei
 :root[data-theme="dark"] .ov-tr-item:hover,:root[data-theme="dark"] .ov-region-row:hover{background:#1b2421}
 :root[data-theme="dark"] .ov-tr-item:first-child .ov-tr-rank{color:#34d399}
 :root[data-theme="dark"] .ov-tip{background:#0b100e;border:1px solid #2b3934;box-shadow:0 14px 36px rgba(0,0,0,.6)}
-/* 延迟任务、观测端点、预约、IP 封锁深色 */
+/* 延迟任务、质量检测、预约、IP 封锁深色 */
+:root[data-theme="dark"] .target-preset-bar,:root[data-theme="dark"] .tgt-intl-group{background:#151d1a;border-color:#25312d}
+:root[data-theme="dark"] .tgt-preset-label{color:#a8bab2}
+:root[data-theme="dark"] .tgt-preset-sep{background:#2a3732}
+:root[data-theme="dark"] .tgt-grp-toggle strong{color:#e6efeb}
+:root[data-theme="dark"] .tgt-sec-meta{background:rgba(16,185,129,.16);color:#6ee7b7}
+:root[data-theme="dark"] .tbl-check{background:#101715;border-color:#354640}
+:root[data-theme="dark"] .tbl-check.is-checked,:root[data-theme="dark"] .tbl-check.is-mixed{background:#10b981;border-color:#10b981}
 :root[data-theme="dark"] .speed-prov-box,:root[data-theme="dark"] .sched-row,:root[data-theme="dark"] .task-node-card,:root[data-theme="dark"] .task-mode-card,:root[data-theme="dark"] .scope-prov-grid,:root[data-theme="dark"] .ct-chip-pool,:root[data-theme="dark"] .ct-node-list,:root[data-theme="dark"] .blk-detail-sec,:root[data-theme="dark"] .blk-target-row{background:#151d1a;border-color:#25312d}
 :root[data-theme="dark"] .speed-prov-box strong,:root[data-theme="dark"] .task-section-title h3,:root[data-theme="dark"] .task-mode-main strong,:root[data-theme="dark"] .ct-node-count,:root[data-theme="dark"] .ct-nrow-name,:root[data-theme="dark"] .blk-detail-fam,:root[data-theme="dark"] .blk-target-title,:root[data-theme="dark"] .blk-foot-hint strong{color:#e6efeb}
 :root[data-theme="dark"] .speed-chip,:root[data-theme="dark"] .scope-chip,:root[data-theme="dark"] .scope-prov,:root[data-theme="dark"] .ct-chip,:root[data-theme="dark"] .ct-ov-chip,:root[data-theme="dark"] .ct-ov-sum,:root[data-theme="dark"] .blk-sw{background:#18211e;border-color:#2a3732;color:#b8c7c0}
