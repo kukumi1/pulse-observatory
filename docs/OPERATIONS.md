@@ -106,6 +106,8 @@ location ~ ^/(api/nodes/stream|api/admin/stream|fl/api/events)$ {
 
 进入管理后台 **「工作空间 → 机器 → ＋ 新增机器」**，每台 VPS 只需接入一次，即可同时使用实时探针、端口转发、代理节点与 Web SSH 终端。
 
+![统一管理控制台概览](/screenshots/admin-console.webp)
+
 ### 三种接入方式
 
 1. **全能单行命令（推荐）**：填写机器名称，复制生成的单行命令到目标 VPS 以 `root` 运行，一次完成 SSH 免密授权、Realm 转发内核与 `pulse-agent` 探针安装。

@@ -13,9 +13,11 @@ Deploy with a single command. Enroll each machine once to unlock 1-second teleme
 
 [简体中文](README.md) · **English**
 
-[Documentation](https://kukumi1.github.io/pulse-observatory/) · [Quick Install](#-quick-install) · [Features](#-features) · [AI Ops (MCP)](#-ai-ops-mcp) · [Docs](#-documentation) · [Releases](https://github.com/kukumi1/pulse-observatory/releases)
+[Documentation](https://kukumi1.github.io/pulse-observatory/) · [Quick Install](#-quick-install) · [Features](#-features) · [Screenshots](#-screenshots) · [AI Ops (MCP)](#-ai-ops-mcp) · [Docs](#-documentation) · [Releases](https://github.com/kukumi1/pulse-observatory/releases)
 
 </div>
+
+![Pulse Observatory · 3D Globe & Real-Time Dashboard](docs/public/screenshots/home-overview.webp)
 
 ## 🚀 Quick Install
 
@@ -107,6 +109,14 @@ docker compose pull && docker compose up -d
 | **AI Operations (Native MCP)** | Built-in remote Streamable HTTP and zero-dependency `stdio` MCP server for Claude Code, Codex, Cursor, and Antigravity with guarded node SSH |
 
 The probe server and node agent run purely on the Python 3.11+ standard library (zero third-party `pip` packages), paired with a static Go forwarding engine and static `musl` builds of Realm. Relay and proxy services run as independent native system daemons on managed nodes—restarting or upgrading the panel never interrupts active traffic, and public dashboard endpoints never serialize real server IPs or renewal dates.
+
+## 🖼️ Screenshots
+
+| Komari Matrix (Dark Theme · Live Carrier Pulses) | 9-Tab Node Detail (China Latency Heatmap & 24h Curve) |
+| :---: | :---: |
+| ![Komari Matrix](docs/public/screenshots/komari-matrix.webp) | ![Provincial Latency Heatmap](docs/public/screenshots/node-latency-map.webp) |
+| **Dual-Stack Route Tracing (CN2 GIA / 9929 / CMIN2)** | **Unified Admin Console (Probe + Relay + Nodes + SSH)** |
+| ![Route Tracing](docs/public/screenshots/node-route-trace.webp) | ![Unified Admin Console](docs/public/screenshots/admin-console.webp) |
 
 ## 🤖 AI Ops (MCP)
 

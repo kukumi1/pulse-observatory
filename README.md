@@ -13,9 +13,11 @@
 
 **简体中文** · [English](README.en.md)
 
-[使用文档](https://kukumi1.github.io/pulse-observatory/) · [快速安装](#-快速安装) · [功能一览](#-功能一览) · [AI 运维 (MCP)](#-ai-运维-mcp) · [文档目录](#-文档目录) · [下载发布](https://github.com/kukumi1/pulse-observatory/releases)
+[使用文档](https://kukumi1.github.io/pulse-observatory/) · [快速安装](#-快速安装) · [功能一览](#-功能一览) · [界面预览](#-界面预览) · [AI 运维 (MCP)](#-ai-运维-mcp) · [文档目录](#-文档目录) · [下载发布](https://github.com/kukumi1/pulse-observatory/releases)
 
 </div>
+
+![心率跳动 · 3D 地球大屏与实时节点总览](docs/public/screenshots/home-overview.webp)
 
 ## 🚀 快速安装
 
@@ -107,6 +109,14 @@ docker compose pull && docker compose up -d
 | **AI 运维 (MCP)** | 原生内置远程 HTTP 与本地 `stdio` MCP Server，直连 Claude、Codex、Cursor、Antigravity 智能选机、编排转发与受控 SSH 排障 |
 
 探针主核与被控 Agent 基于 Python 3.11+ 标准库构建（零第三方 `pip` 依赖），内置转发引擎采用 Go 静态二进制与静态 `musl` 版 Realm。受控机器上的转发与代理服务均作为系统原生守护进程独立运行，面板重启或升级不会中断已有连接；公开前台接口零真实 IP、零到期时间暴露。
+
+## 🖼️ 界面预览
+
+| Komari 监控矩阵（深色主题 · 实时三网脉冲） | 单机 9 维详情（全国分省延迟热力图与 24h 曲线） |
+| :---: | :---: |
+| ![Komari 监控矩阵](docs/public/screenshots/komari-matrix.webp) | ![分省延迟热力图与走势](docs/public/screenshots/node-latency-map.webp) |
+| **三网去回程路由追踪（CN2 GIA / 9929 / CMIN2）** | **一体化管理控制台（探针 + 转发 + 节点 + 终端）** |
+| ![三网去回程路由追踪](docs/public/screenshots/node-route-trace.webp) | ![一体化管理控制台](docs/public/screenshots/admin-console.webp) |
 
 ## 🤖 AI 运维 (MCP)
 
