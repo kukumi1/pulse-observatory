@@ -11,6 +11,8 @@
 [![Engine](https://img.shields.io/badge/Engine-Python%20Stdlib%20%2B%20Go-3776ab?style=flat-square&logo=python&logoColor=white)](https://kukumi1.github.io/pulse-observatory/ARCHITECTURE)
 [![Docker](https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-0f7a5a?style=flat-square&logo=docker&logoColor=white)](https://github.com/kukumi1/pulse-observatory/pkgs/container/pulse-observatory)
 
+**简体中文** · [English](README.en.md)
+
 [使用文档](https://kukumi1.github.io/pulse-observatory/) · [快速安装](#-快速安装) · [功能一览](#-功能一览) · [AI 运维 (MCP)](#-ai-运维-mcp) · [文档目录](#-文档目录) · [下载发布](https://github.com/kukumi1/pulse-observatory/releases)
 
 </div>
