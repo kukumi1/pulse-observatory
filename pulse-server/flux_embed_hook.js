@@ -1483,7 +1483,7 @@
     const backdrop = document.createElement('div');
     backdrop.className = 'pulse-sb-modal-backdrop';
     backdrop.addEventListener('click', e => {
-      if (e.target === backdrop) closeSbBatchDialog();
+      if (e.target === backdrop && lastPressTarget === backdrop) closeSbBatchDialog();
     });
 
     const card = document.createElement('div');
@@ -1937,6 +1937,35 @@
       }
     }
   }
+
+  let lastPressTarget = null;
+
+  function rememberLastPressTarget(e) {
+    if (typeof e.button !== 'number' || e.button === 0) {
+      lastPressTarget = e.target || null;
+    }
+  }
+
+  window.addEventListener('pointerdown', rememberLastPressTarget, true);
+  window.addEventListener('mousedown', rememberLastPressTarget, true);
+  window.addEventListener('click', function (e) {
+    const target = e.target;
+    if (!target || target.nodeType !== 1 || typeof target.matches !== 'function') return;
+
+    if (target.matches('dialog.drawer')) {
+      const rect = target.getBoundingClientRect();
+      const outside = e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom;
+      if (outside || (lastPressTarget && lastPressTarget !== target)) {
+        e.stopImmediatePropagation();
+        e.stopPropagation();
+      }
+    }
+
+    if (target.matches('.modal-backdrop, .pulse-sb-modal-backdrop') && lastPressTarget !== target) {
+      e.stopImmediatePropagation();
+      e.stopPropagation();
+    }
+  }, true);
 
   // Guard against duplicate clicks or Enter key presses while background auto-apply is active,
   // even before the first microtask/rAF stamps dataset.pulseApplyState onto newly mounted DOM.

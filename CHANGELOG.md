@@ -2,6 +2,11 @@
 
 All notable changes to **Pulse Observatory (心率跳动)** are documented in this file.
 
+## [1.3.4] - 2026-12-21
+
+### Fixed
+- **Forwarding Route Drawer & Modal Drag-Selection Auto-Dismiss Guard (`flux_embed_hook.js`)**: Intercepts out-of-bounds `<dialog class="drawer">` backdrop clicks and cross-boundary text-selection drag `click` events in the `window` capture phase so creating or editing forwarding routes never auto-closes when dragging across input fields (such as **Landing Address**) or clicking outside the drawer (closing cleanly via `×`, `取消`, `Escape`, or form save), while also protecting `.modal-backdrop` and `.pulse-sb-modal-backdrop` dialogs from accidental drag-selection dismissal.
+
 ## [1.3.3] - 2026-12-21
 
 ### Added

@@ -1519,6 +1519,32 @@ c.commit();c.close()`,path.join(dir,'test.sqlite3'),String(id),String(nowSec)]);
    '(function(){',
    '  window.__viewMode = "card";',
    '  window.__bannerMsg = "";',
+   '  window.__openRouteDrawer = function() {',
+   '    const root = document.getElementById("root");',
+   '    const previous = root.querySelector("dialog.drawer");',
+   '    if (previous) { if (previous.open) previous.close(); previous.remove(); }',
+   '    const dialog = document.createElement("dialog");',
+   '    dialog.className = "drawer";',
+   '    dialog.innerHTML = "<div class=\'drawer-heading\'><h2>转发链路</h2><button type=\'button\' class=\'icon-btn\' aria-label=\'关闭\'>×</button></div>" +',
+   '      "<div class=\'drawer-content\'><input id=\'mock-route-target\' value=\'relay.example.com:21341\'><button type=\'button\' class=\'btn\' id=\'mock-drawer-cancel\'>取消</button></div>";',
+   '    const closeDrawer = () => { if (dialog.open) dialog.close(); dialog.remove(); };',
+   '    dialog.querySelector("button[aria-label=\'关闭\']").addEventListener("click", closeDrawer);',
+   '    dialog.querySelector("#mock-drawer-cancel").addEventListener("click", closeDrawer);',
+   '    dialog.addEventListener("cancel", ev => { ev.preventDefault(); closeDrawer(); });',
+   '    if (!root.__mockDrawerClickBound) {',
+   '      root.addEventListener("click", ev => {',
+   '        const active = root.querySelector("dialog.drawer[open]");',
+   '        if (!active || ev.target !== active) return;',
+   '        const rect = active.getBoundingClientRect();',
+   '        const outside = ev.clientX < rect.left || ev.clientX > rect.right || ev.clientY < rect.top || ev.clientY > rect.bottom;',
+   '        if (outside) { if (active.open) active.close(); active.remove(); }',
+   '      });',
+   '      root.__mockDrawerClickBound = true;',
+   '    }',
+   '    root.appendChild(dialog);',
+   '    dialog.showModal();',
+   '    return dialog;',
+   '  };',
    '  const LABELS = { ok: "运行中", down: "转发异常", unknown: "状态未知", off: "已停用" };',
    '  function computeHealth(r, statuses) {',
    '    if (!r.enabled) return "off";',
@@ -1649,6 +1675,8 @@ c.commit();c.close()`,path.join(dir,'test.sqlite3'),String(id),String(nowSec)]);
    '    html += "</div>";',
    '    root.innerHTML = html;',
    '    root.querySelector("#sb-open-create")?.addEventListener("click", () => { window.__sbCreateOpen = true; window.__renderSingBox(window.__sbUsers, window.__sbNodes); });',
+   '    const backdropEl = root.querySelector(".modal-backdrop");',
+   '    backdropEl?.addEventListener("click", ev => { if (ev.target === backdropEl) { window.__sbCreateOpen = false; window.__renderSingBox(window.__sbUsers, window.__sbNodes); } });',
    '    root.querySelector("button[aria-label=\'刷新\']")?.addEventListener("click", () => { void window.__pollSb(); });',
    '    for (const b of root.querySelectorAll(".choice-grid.machines button")) {',
    '      b.addEventListener("click", () => { window.__sbPickNode = Number(b.getAttribute("data-nid")); window.__renderSingBox(window.__sbUsers, window.__sbNodes); });',
@@ -1739,7 +1767,7 @@ c.commit();c.close()`,path.join(dir,'test.sqlite3'),String(id),String(nowSec)]);
    '                rec["top_up_bytes"] += int(json.loads(raw.decode("utf-8"))["bytes"])',
    '                return self._reply(200, {"ok": True})',
    '        if not u.path.startswith("/api/") and not u.path.startswith("/sub/"):',
-   '            html = b"<!doctype html><html><head><meta charset=\\"utf-8\\"><title>FluxLite</title></head><body><div id=\\"root\\"></div><script src=\\"/fl/assets/mock-routes.js\\"></script></body></html>"',
+   '            html = b"<!doctype html><html><head><meta charset=\\"utf-8\\"><style>.drawer{position:fixed;inset:12px 12px 12px auto;margin:0;width:320px}</style><title>FluxLite</title></head><body><div id=\\"root\\"></div><script src=\\"/fl/assets/mock-routes.js\\"></script></body></html>"',
    '            return self._reply(200, html, content_type="text/html; charset=utf-8")',
    '        return super().handle_all()',
    '    do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = handle_all',
@@ -1784,6 +1812,31 @@ c.commit();c.close()`,path.join(dir,'test.sqlite3'),String(id),String(nowSec)]);
   await until(()=>ev("(()=>{const doc=document.querySelector('#flux-frame').contentDocument;const b=doc.querySelector('.lane-row[data-test-rid=\"1\"] button[data-act-apply=\"1\"]');return b?.dataset.pulseApplyState==='synced' && b?.dataset.pulseLabel==='重下发';})()"));
   await ev("document.querySelector('#flux-frame').contentWindow.__setView('card')");
   await until(()=>ev("!!document.querySelector('#flux-frame').contentDocument.querySelector('.route-card[data-test-rid=\"1\"]')"));
+
+  assert(await ev(`(()=>{
+    const win=document.querySelector('#flux-frame').contentWindow;
+    const doc=document.querySelector('#flux-frame').contentDocument;
+    let dialog=win.__openRouteDrawer();
+    if(!dialog.open || !doc.querySelector('dialog.drawer[open]') || dialog.getBoundingClientRect().left<=40)return false;
+    const rect=dialog.getBoundingClientRect();
+    const input=dialog.querySelector('#mock-route-target');
+    const outX=Math.max(4,Math.floor(rect.left-24));
+    input.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,clientX:rect.left+40,clientY:rect.top+40}));
+    input.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,clientX:rect.left+40,clientY:rect.top+40}));
+    dialog.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0,clientX:outX,clientY:rect.top+40}));
+    dialog.dispatchEvent(new MouseEvent('click',{bubbles:true,button:0,clientX:outX,clientY:rect.top+40}));
+    if(!dialog.open || !doc.contains(dialog))return false;
+    dialog.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,clientX:outX,clientY:rect.top+40}));
+    dialog.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,clientX:outX,clientY:rect.top+40}));
+    dialog.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0,clientX:outX,clientY:rect.top+40}));
+    dialog.dispatchEvent(new MouseEvent('click',{bubbles:true,button:0,clientX:outX,clientY:rect.top+40}));
+    if(!dialog.open || !doc.contains(dialog))return false;
+    dialog.querySelector('button[aria-label="关闭"]').click();
+    if(dialog.open || doc.contains(dialog))return false;
+    dialog=win.__openRouteDrawer();
+    dialog.dispatchEvent(new Event('cancel',{cancelable:true}));
+    return !dialog.open && !doc.contains(dialog);
+  })()`),'Route drawer must remain open after drag-selection and outside clicks, then close via button and Escape cancellation');
 
   // 2. Save-auto-apply: immediate syncing spinner & banner override -> <2.5s automatic refresh to green running + 重下发
   const createdRes=await ev(`document.querySelector('#flux-frame').contentWindow.__createRoute({
@@ -1855,6 +1908,17 @@ c.commit();c.close()`,path.join(dir,'test.sqlite3'),String(id),String(nowSec)]);
   // Open create dialog, pick IPv6 + NAT external port 46088, submit, and verify IPv6 badge
   await ev("document.querySelector('#flux-frame').contentDocument.querySelector('#sb-open-create').click()");
   await until(()=>ev("!!document.querySelector('#flux-frame').contentDocument.querySelector('.pulse-sb-family-box .pulse-sb-fam-btn[data-fam=\"ipv6\"]')"));
+  assert(await ev(`(()=>{
+    const doc=document.querySelector('#flux-frame').contentDocument;
+    const input=doc.querySelector('#sb-in-name');
+    const backdrop=doc.querySelector('.modal-backdrop');
+    if(!input || !backdrop)return false;
+    input.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,clientX:20,clientY:20}));
+    input.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,clientX:20,clientY:20}));
+    backdrop.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0,clientX:10,clientY:10}));
+    backdrop.dispatchEvent(new MouseEvent('click',{bubbles:true,button:0,clientX:10,clientY:10}));
+    return !!doc.querySelector('.modal-backdrop');
+  })()`),'Sing-box create modal must remain open when a drag from its input ends on the backdrop');
   await ev(`(()=>{
    const doc=document.querySelector('#flux-frame').contentDocument;
    doc.querySelector('.pulse-sb-fam-btn[data-fam="ipv6"]').click();
