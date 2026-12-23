@@ -754,6 +754,8 @@ function medianStep(times){
   return d[Math.floor(d.length/2)];
 }
 
+const CHART_EDGE_PAD=4;
+
 function buildMainChartSvg(activeSeries,allScopeSeries,nowTs,winSec,emptyMsg='所选地区与运营商在此时间窗口内暂无有效延迟样本，等待 Agent 定时上报。'){
   const metric=obs.latMetric==='loss'?'loss':'latency';
   const fullEnd=nowTs, fullStart=nowTs-winSec;
@@ -779,6 +781,7 @@ function buildMainChartSvg(activeSeries,allScopeSeries,nowTs,winSec,emptyMsg='�
   const bandH=showBand?Math.min(84,12+n*5+(n-1)*3):0;
   const rowH=showBand?Math.max(2,Math.min(5,(84-12-(n-1)*3)/n)):0;
   const w=820,l=56,r=14,b=24,t=10+bandH,h=t+176+b,usableW=w-l-r,usableH=h-t-b;
+  const topEdge=showBand?(t-6-n*rowH-(n-1)*3):t;
   const {lo,hi}=computeYRange(metric,obs.yMode,allScopeSeries,activeSeries,fullStart,fullEnd,viewStart,viewEnd,drawnMaps);
   const fx=ep=>l+(ep-viewStart)*usableW/viewSpan;
   const fy=v=>{
@@ -884,8 +887,10 @@ function buildMainChartSvg(activeSeries,allScopeSeries,nowTs,winSec,emptyMsg='�
     modelSeries.push({key:s.key,label:s.label,color:s.color,sw:s.sw,loss:s.stats?.fail_rate,points:ptsInWin});
   });
 
-  obs.chartModel={w,h,l,r,t,b,start:viewStart,end:viewEnd,windowSec:viewSpan,stepSec,metric,series:modelSeries};
-  return `<svg class="mon-chart-svg" id="mon-chart-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="国内三网延迟持续监测折线图，支持滚轮缩放"><defs>${defs.join('')}</defs>${bandSvg.join('')}${yTicks.join('')}${xTicks.join('')}${paths.join('')}${extremaSvg.join('')}<line class="mon-crosshair" id="mon-crosshair" x1="0" y1="${t}" x2="0" y2="${h-b}"/><g id="mon-hover-dots"></g></svg><div class="mon-chart-tip" id="mon-chart-tip" role="status"></div>`;
+  const hitY=Math.max(0,topEdge-CHART_EDGE_PAD);
+  const hitRect=`<rect class="mon-chart-hit" x="${(l-CHART_EDGE_PAD).toFixed(1)}" y="${hitY.toFixed(1)}" width="${(usableW+CHART_EDGE_PAD*2).toFixed(1)}" height="${(h-hitY).toFixed(1)}" fill="none" pointer-events="all"/>`;
+  obs.chartModel={w,h,l,r,t,b,topEdge,start:viewStart,end:viewEnd,windowSec:viewSpan,stepSec,metric,series:modelSeries};
+  return `<svg class="mon-chart-svg" id="mon-chart-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="国内三网延迟持续监测折线图，支持滚轮缩放"><defs>${defs.join('')}</defs>${hitRect}${bandSvg.join('')}${yTicks.join('')}${xTicks.join('')}${paths.join('')}${extremaSvg.join('')}<line class="mon-crosshair" id="mon-crosshair" x1="0" y1="${t}" x2="0" y2="${h-b}"/><g id="mon-hover-dots"></g></svg><div class="mon-chart-tip" id="mon-chart-tip" role="status"></div>`;
 }
 
 function buildThumbnailSvg(activeSeries,nowTs,winSec){
@@ -980,6 +985,8 @@ function endSliderDrag(){
 function handleChartWheel(svgEl,e){
   const m=obs.chartModel;
   if(!m)return;
+  const pt=svgLocalPoint(svgEl,e.clientX,e.clientY);
+  if(!isPointInChartBounds(m,pt))return;
   // Normalize wheel delta (deltaMode 1 = line, 0 = pixel)
   const px=e.deltaMode===1?e.deltaY*24:e.deltaY;
   if(Math.abs(px)<1)return;
@@ -988,11 +995,7 @@ function handleChartWheel(svgEl,e){
   // Allow page scroll when already at full zoom and zooming out
   if(scale>1&&isFullZoom(obs.zoom))return;
   e.preventDefault();
-  const rect=svgEl.getBoundingClientRect();
-  if(!rect.width)return;
-  const plotLeft=rect.left+rect.width*(m.l/m.w);
-  const plotWidth=rect.width*((m.w-m.l-m.r)/m.w);
-  const anchor=Math.max(0,Math.min(1,(e.clientX-plotLeft)/Math.max(1,plotWidth)));
+  const anchor=Math.max(0,Math.min(1,(pt.x-m.l)/Math.max(1,m.w-m.l-m.r)));
   obs.zoom=zoomAtAnchor(obs.zoom,anchor,scale);
   redrawZoomedChart();
 }
@@ -1025,17 +1028,39 @@ function pulseStripSvg(points,now,windowSec){
   return `<svg class="mon-pulse-svg" viewBox="0 0 ${slots*4} 16" preserveAspectRatio="none" aria-hidden="true">${bars.join('')}</svg>`;
 }
 
-function svgLocalX(svgEl,clientX,clientY){
+function svgLocalPoint(svgEl,clientX,clientY){
   // getScreenCTM accounts for preserveAspectRatio letterboxing, so the cursor maps
-  // to the exact viewBox x no matter how CSS max-height squeezes the svg box.
+  // to the exact viewBox (x, y) no matter how CSS max-height squeezes the svg box.
   const ctm=svgEl.getScreenCTM?.();
   if(ctm&&svgEl.createSVGPoint){
     const pt=svgEl.createSVGPoint();
-    pt.x=clientX;pt.y=clientY||0;
-    return pt.matrixTransform(ctm.inverse()).x;
+    pt.x=clientX;pt.y=clientY??0;
+    const p=pt.matrixTransform(ctm.inverse());
+    return {x:p.x,y:p.y};
   }
   const rect=svgEl.getBoundingClientRect();
-  return rect.width?(clientX-rect.left)/rect.width*(obs.chartModel?.w||820):null;
+  const m=obs.chartModel;
+  if(!rect.width||!rect.height||!m)return null;
+  const scale=Math.min(rect.width/m.w,rect.height/m.h);
+  if(!(scale>0))return null;
+  const offX=rect.left+(rect.width-m.w*scale)/2;
+  const offY=rect.top+(rect.height-m.h*scale)/2;
+  return {x:(clientX-offX)/scale,y:((clientY??offY)-offY)/scale};
+}
+
+function isPointInChartBounds(m,pt){
+  if(!m||!pt||!Number.isFinite(pt.x)||!Number.isFinite(pt.y))return false;
+  const topEdge=typeof m.topEdge==='number'?m.topEdge:m.t;
+  return (
+    pt.x>=m.l-CHART_EDGE_PAD&&
+    pt.x<=m.w-m.r+CHART_EDGE_PAD&&
+    pt.y>=Math.max(0,topEdge-CHART_EDGE_PAD)&&
+    pt.y<=m.h+2
+  );
+}
+
+function svgLocalX(svgEl,clientX,clientY){
+  return svgLocalPoint(svgEl,clientX,clientY)?.x??null;
 }
 
 function fmtTipTime(ep,span){
@@ -1052,8 +1077,9 @@ function handleChartHover(svgEl,clientX,clientY){
   const line=document.getElementById('mon-crosshair');
   const dotsG=document.getElementById('mon-hover-dots');
   if(!m||!wrap||!tip||!line||!dotsG)return;
-  const sx=svgLocalX(svgEl,clientX,clientY);
-  if(sx===null||sx<m.l||sx>m.w-m.r){clearChartHover();return;}
+  const pt=svgLocalPoint(svgEl,clientX,clientY);
+  if(!isPointInChartBounds(m,pt)){clearChartHover();return;}
+  const sx=Math.max(m.l,Math.min(m.w-m.r,pt.x));
   // Crosshair follows the pointer exactly (uPlot cursor behaviour); values snap per series.
   line.setAttribute('x1',sx.toFixed(2));
   line.setAttribute('x2',sx.toFixed(2));

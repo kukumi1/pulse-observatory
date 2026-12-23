@@ -594,7 +594,8 @@
 .mon-clip-note{position:absolute;right:14px;top:2px;z-index:4;padding:2px 9px;border-radius:999px;border:1px solid #f0d7a8;background:#fffaf0;color:#9a6209;font-size:11px;font-weight:600;cursor:pointer}
 .mon-clip-note:hover{background:#fef2d8}
 .mon-chart-wrap{position:relative;margin:2px 0 8px}
-.mon-chart-svg{display:block;width:100%;max-height:300px;height:auto;cursor:crosshair}
+.mon-chart-svg{display:block;width:100%;max-height:300px;height:auto;cursor:default}
+.mon-chart-hit,.mon-chart-svg .mon-series-g,.mon-chart-svg .mon-ext-tag{cursor:crosshair}
 .mon-chart-empty{padding:30px 16px;text-align:center;border-radius:11px;background:#f8fbfa;border:1px dashed #dbe7e2;color:var(--live-muted);font-size:13px;margin:4px 0 10px}
 .mon-grid-h{stroke:#edf2f0;stroke-width:1}
 .mon-grid-v{stroke:#f2f6f4;stroke-width:1}

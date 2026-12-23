@@ -644,6 +644,51 @@ async function main(){
    await ev("document.querySelector('[data-obs-lat-range=live]').click()");
   };
   await checkLatency30d('custom');
+  await call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await until(()=>ev("!!document.querySelector('#mon-chart-svg') && !!LiveObs.obs.chartModel"));
+  assert(await ev(`(()=>{
+   const toScreen=(svg,vx,vy)=>{
+    const ctm=svg.getScreenCTM();
+    const p=svg.createSVGPoint();
+    p.x=vx;p.y=vy;
+    return p.matrixTransform(ctm);
+   };
+   const wheelAt=(vx,vy)=>{
+    const svg=document.querySelector('#mon-chart-svg');
+    const sp=toScreen(svg,vx,vy);
+    const we=new WheelEvent('wheel',{bubbles:true,cancelable:true,deltaY:-120,clientX:sp.x,clientY:sp.y});
+    svg.dispatchEvent(we);
+    return we.defaultPrevented;
+   };
+   LiveObs.resetZoom();
+   LiveObs.redrawZoomedChart();
+   const m=LiveObs.obs.chartModel;
+   const midY=(m.t+(m.h-m.b))/2;
+   // 1. Outside left letterbox & Y-axis gutter must NOT zoom or prevent page scroll
+   if(wheelAt(-40,midY)!==false || wheelAt(18,midY)!==false)return false;
+   if(LiveObs.obs.zoom.start!==0 || LiveObs.obs.zoom.end!==1)return false;
+   // 2. Outside right letterbox & right margin must NOT zoom or prevent page scroll
+   if(wheelAt(m.w+40,midY)!==false || wheelAt(m.w-2,midY)!==false)return false;
+   if(LiveObs.obs.zoom.start!==0 || LiveObs.obs.zoom.end!==1)return false;
+   // 3. Left chart edge (including outer edge pad m.l - 1) MUST zoom anchored at start=0
+   if(wheelAt(m.l-1,midY)!==true)return false;
+   if(!(LiveObs.obs.zoom.start===0 && LiveObs.obs.zoom.end<1))return false;
+   // 4. Right chart edge (including outer edge pad m.w - m.r + 1) MUST zoom anchored at end=1
+   LiveObs.resetZoom();LiveObs.redrawZoomedChart();
+   if(wheelAt(m.w-m.r+1,midY)!==true)return false;
+   if(!(LiveObs.obs.zoom.start>0 && LiveObs.obs.zoom.end===1))return false;
+   // 5. Inside chart center MUST zoom & reset cleanly with zero inline styles
+   LiveObs.resetZoom();LiveObs.redrawZoomedChart();
+   if(wheelAt((m.l+m.w-m.r)/2,midY)!==true)return false;
+   const zoomed=LiveObs.obs.zoom.start>0 && LiveObs.obs.zoom.end<1;
+   document.querySelector('#mon-sl-reset').click();
+   const svgStyle=getComputedStyle(document.querySelector('#mon-chart-svg')).cursor;
+   const hitStyle=getComputedStyle(document.querySelector('#mon-chart-svg .mon-chart-hit')).cursor;
+   return zoomed && LiveObs.obs.zoom.start===0 && LiveObs.obs.zoom.end===1 &&
+    svgStyle==='default' && hitStyle==='crosshair' &&
+    document.querySelectorAll('#live-app [style]').length===0;
+  })()`),'Latency chart wheel zoom must only trigger inside chart plot & edges (preserving page scroll in side letterboxing)');
+  await call('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
   await ev("document.querySelector('[data-obs-lat-source=cn]').click()");
   await until(()=>ev("document.querySelector('#live-obs-pane')?.textContent.includes('18.4ms') && !!document.querySelector('#obs-cnmap-stage')"));
   await checkLatency30d('cn');

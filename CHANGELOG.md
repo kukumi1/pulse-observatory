@@ -2,6 +2,11 @@
 
 All notable changes to **Pulse Observatory (心率跳动)** are documented in this file.
 
+## [1.3.5] - 2026-12-23
+
+### Fixed
+- **Latency Chart Wheel Zoom & Crosshair Bounds Guard (`live-observations.js`, `live.css`)**: Maps pointer coordinates through `getScreenCTM().inverse()` to account for `max-height: 300px` wide-screen SVG letterboxing, restricting mouse-wheel anchor zooming and the `crosshair` cursor strictly to the chart plot area and its borders (`[l - 4, w - r + 4]`) so scrolling in the left/right outer margins smoothly scrolls the page instead of zooming the chart.
+
 ## [1.3.4] - 2026-12-21
 
 ### Fixed
