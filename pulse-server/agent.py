@@ -3,6 +3,7 @@
 
 import argparse
 import ast
+import base64
 import concurrent.futures
 import datetime as dt
 import gc
@@ -33,7 +34,7 @@ import urllib.parse
 import urllib.request
 import warnings
 
-VERSION = "2.13.0"
+VERSION = "2.14.0"
 INTERVAL = 1
 RETRY_MIN_DELAY = 2
 PROBE_INTERVAL = 300
@@ -2252,7 +2253,13 @@ _IPQ_IATA_ZH = {
     'YVR': '温哥华', 'BOM': '孟买', 'MAA': '钦奈', 'GRU': '圣保罗',
 }
 _IPQ_CLAUDE_BLOCKED_CC = {'CN', 'HK', 'MO', 'RU', 'BY', 'KP', 'IR', 'SY', 'CU'}
+_IPQ_OPENAI_BLOCKED_CC = {'CN', 'HK', 'MO', 'RU', 'BY', 'KP', 'IR', 'SY', 'CU', 'VE'}
 _IPQ_GEMINI_BLOCKED_CC = {'CN', 'HK', 'MO', 'RU', 'BY', 'KP', 'IR', 'SY', 'CU'}
+_IPQ_GROK_BLOCKED_CC = {'CN', 'RU', 'BY', 'KP', 'IR', 'SY', 'CU'}
+_IPQ_GOOGLE_CONSENT_COOKIE = 'CONSENT=YES+cb.20240101-07-p0.en+FX+999'
+_IPQ_LOW_QUOTA_TTL = 259200  # 72h cache for tight-quota keys (IPQS / FraudLabsPro) when IP is unchanged
+_IPQ_CACHE_LOCK = threading.Lock()
+_IPQ_LOW_QUOTA_CACHE = {}
 _IPQ_IQIYI_MOD_MAP = {
     'us': 'US', 'tw': 'TW', 'ntw': 'TW', 'hk': 'HK', 'sg': 'SG', 'my': 'MY',
     'th': 'TH', 'vn': 'VN', 'id': 'ID', 'ph': 'PH', 'kr': 'KR', 'jp': 'JP',
@@ -2261,7 +2268,7 @@ _IPQ_IQIYI_MOD_MAP = {
 
 
 def _ipq_connect_socket(host, port, af, timeout):
-    """Open a TCP socket strictly restricted to the requested address family."""
+    """Open a TCP socket restricted to the requested address family (or dual-stack if AF_UNSPEC)."""
     last_err = OSError('No matching address')
     for fam, socktype, proto, _, sa in socket.getaddrinfo(host, port, af, socket.SOCK_STREAM):
         sock = None
@@ -2281,7 +2288,7 @@ def _ipq_connect_socket(host, port, af, timeout):
 
 
 def _ipq_make_opener(af, follow_redirects=True):
-    """Build a urllib opener bound to a single IP address family (IPv4 or IPv6)."""
+    """Build a urllib opener bound to an IP address family (AF_INET, AF_INET6, or AF_UNSPEC)."""
     ctx = ssl.create_default_context()
 
     class _FamHTTPConn(http.client.HTTPConnection):
@@ -2307,8 +2314,8 @@ def _ipq_make_opener(af, follow_redirects=True):
     return urllib.request.build_opener(*handlers)
 
 
-def _ipq_fetch(url, af, *, headers=None, timeout=8.0, max_bytes=360000, follow_redirects=True, data=None):
-    """Execute a bounded HTTP(S) request on a single IP family."""
+def _ipq_fetch(url, af, *, headers=None, timeout=8.0, max_bytes=360000, follow_redirects=True, data=None, method=None):
+    """Execute a bounded HTTP(S) request on the specified address family."""
     if _TINY_MEM_HOST and max_bytes > 131072:
         max_bytes = 131072
     hdr = {
@@ -2318,7 +2325,7 @@ def _ipq_fetch(url, af, *, headers=None, timeout=8.0, max_bytes=360000, follow_r
     }
     if headers:
         hdr.update(headers)
-    req = urllib.request.Request(url, data=data, headers=hdr)
+    req = urllib.request.Request(url, data=data, headers=hdr, method=method)
     opener = _ipq_make_opener(af, follow_redirects=follow_redirects)
     try:
         with opener.open(req, timeout=timeout) as resp:
@@ -2339,9 +2346,9 @@ def _ipq_detect_public_ip(family):
     """Detect the node's own public unicast IPv4 or IPv6 address locally."""
     af = socket.AF_INET6 if family == 'ipv6' else socket.AF_INET
     urls = (
-        ('https://api6.ipify.org', 'https://ipv6.icanhazip.com', 'https://ifconfig.co/ip')
+        ('https://api6.ipify.org', 'https://ipv6.icanhazip.com', 'https://ifconfig.co/ip', 'https://v6.ident.me')
         if family == 'ipv6'
-        else ('https://api4.ipify.org', 'https://ipv4.icanhazip.com', 'https://ifconfig.co/ip')
+        else ('https://api4.ipify.org', 'https://ipv4.icanhazip.com', 'https://ifconfig.co/ip', 'https://v4.ident.me')
     )
     for u in urls:
         st, _, _, body = _ipq_fetch(u, af, timeout=5.0, max_bytes=256)
@@ -2378,26 +2385,72 @@ def _ipq_cc(val):
     return None
 
 
+def _ipq_truthy_bool(val):
+    """Convert provider boolean, named-service string, or detail dict into strict bool or None."""
+    if val is None:
+        return None
+    if type(val) is bool:
+        return val
+    if isinstance(val, dict):
+        return bool(val)
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if not s:
+            return None
+        if s in ('false', 'no', '0', 'none', 'null', 'n/a'):
+            return False
+        return True
+    return None
+
+
 def _ipq_norm_type(val):
-    """Normalize IP usage / company type keywords across providers."""
+    """Normalize IP usage / company type keywords across intelligence databases."""
+    if isinstance(val, list):
+        parts = [str(x).strip() for x in val if isinstance(x, str) and str(x).strip()]
+        val = '/'.join(parts) if parts else None
     if not isinstance(val, str):
         return None
-    s = val.strip().lower()
+    s = re.sub(r'\s+', ' ', val).strip().lower()
     if not s or s in ('null', 'unknown', 'n/a', 'none'):
         return None
-    if any(k in s for k in ('hosting', 'datacenter', 'data center', 'server', 'dch', 'cdn', 'cloud')):
+    exact = {
+        'isp': 'ISP', 'isp/mob': 'ISP', 'residential': 'ISP', 'fixed line isp': 'ISP',
+        'dch': 'Hosting', 'hosting': 'Hosting', 'datacenter': 'Hosting', 'data center': 'Hosting', 'server': 'Hosting',
+        'com': 'Business', 'org': 'Business', 'business': 'Business', 'commercial': 'Business',
+        'corporate': 'Business', 'enterprise': 'Business', 'banking': 'Business',
+        'mob': 'Mobile', 'mobile': 'Mobile', 'mobile isp': 'Mobile', 'cellular': 'Mobile', 'wireless': 'Mobile',
+        'cdn': 'CDN', 'content delivery network': 'CDN', 'content_delivery_network': 'CDN',
+        'edu': 'Education', 'lib': 'Education', 'education': 'Education', 'university': 'Education',
+        'gov': 'Government', 'mil': 'Government', 'government': 'Government', 'military': 'Government',
+    }
+    if s in exact:
+        return exact[s]
+    if any(k in s for k in ('content delivery', 'cdn')):
+        return 'CDN'
+    if any(k in s for k in ('hosting', 'datacenter', 'data center', 'server', 'dch', 'cloud', 'colocation')):
         return 'Hosting'
-    if any(k in s for k in ('residential', 'isp', 'fixed line', 'consumer', 'broadband')):
+    if any(k in s for k in ('residential', 'fixed line', 'consumer', 'broadband', 'ftth', 'cable/dsl')):
         return 'ISP'
     if any(k in s for k in ('mobile', 'cellular', 'wireless')):
         return 'Mobile'
-    if any(k in s for k in ('business', 'commercial', 'corporate', 'enterprise', 'company', 'com')):
+    if 'isp' in s:
+        return 'ISP'
+    if any(k in s for k in ('business', 'commercial', 'corporate', 'enterprise', 'company', 'banking')):
         return 'Business'
-    if any(k in s for k in ('education', 'edu', 'university')):
+    if any(k in s for k in ('education', 'edu', 'university', 'college', 'school', 'library')):
         return 'Education'
     if any(k in s for k in ('government', 'gov', 'military')):
         return 'Government'
     return _ipq_clean_text(val, 32)
+
+
+def _ipq_server_flag(norm_type):
+    """Derive datacenter/server boolean from normalized usage type without misflagging Business."""
+    if norm_type in ('Hosting', 'CDN'):
+        return True
+    if norm_type in ('ISP', 'Business', 'Mobile', 'Education', 'Government'):
+        return False
+    return None
 
 
 def _ipq_parse_scamalytics(html):
@@ -2439,51 +2492,216 @@ def _ipq_parse_scamalytics(html):
     return out
 
 
-def _ipq_collect_intel(ip_str, af, api_keys=None):
-    """Query multiple free public + optional free-key intelligence databases concurrently."""
+def _ipq_cached_low_quota_call(provider_id, ip_str, key_fingerprint, fn, *, quota_guard=True, force_refresh=False):
+    """Protect low-quota free APIs (IPQS / FraudLabsPro) when periodic scan checks an unchanged IP."""
+    cache_key = (provider_id, ip_str, key_fingerprint)
+    now_ep = time.time()
+    if quota_guard and not force_refresh:
+        with _IPQ_CACHE_LOCK:
+            hit = _IPQ_LOW_QUOTA_CACHE.get(cache_key)
+            if hit and (now_ep - hit[0]) < _IPQ_LOW_QUOTA_TTL and hit[1]:
+                cached_copy = dict(hit[1])
+                cached_copy['_cached'] = True
+                return cached_copy
+    res = fn()
+    if isinstance(res, dict) and res:
+        with _IPQ_CACHE_LOCK:
+            if len(_IPQ_LOW_QUOTA_CACHE) >= 64:
+                oldest_k = min(_IPQ_LOW_QUOTA_CACHE, key=lambda k: _IPQ_LOW_QUOTA_CACHE[k][0])
+                _IPQ_LOW_QUOTA_CACHE.pop(oldest_k, None)
+            _IPQ_LOW_QUOTA_CACHE[cache_key] = (now_ep, dict(res))
+    return res
+
+
+def _ipq_collect_intel(ip_str, af, api_keys=None, *, quota_guard=True, force_refresh=False, maxmind_minfraud=False):
+    """Query 13 public + keyed IP intelligence databases concurrently over dual-stack transport."""
     enc_ip = urllib.parse.quote(ip_str, safe='')
     keys = api_keys if isinstance(api_keys, dict) else {}
     k_abuse = str(keys.get('abuseipdb') or '').strip()
     k_ip2loc = str(keys.get('ip2location') or '').strip()
     k_ipapi = str(keys.get('ipapi_is') or '').strip()
+    k_ipqs = str(keys.get('ipqs') or '').strip()
+    k_pcheck = str(keys.get('proxycheck') or '').strip()
+    k_ipreg = str(keys.get('ipregistry') or '').strip()
+    k_fraud = str(keys.get('fraudlabs') or '').strip()
+    k_ipinfo = str(keys.get('ipinfo') or '').strip()
+    k_mm_id = str(keys.get('maxmind_account_id') or '').strip()
+    k_mm_key = str(keys.get('maxmind_license_key') or '').strip()
+    q_af = socket.AF_UNSPEC
     results = {}
 
-    def _q_ipinfo():
-        st, _, _, body = _ipq_fetch(
-            f'https://ipinfo.io/widget/demo/{enc_ip}',
-            socket.AF_INET,
-            headers={'Referer': 'https://ipinfo.io/', 'Origin': 'https://ipinfo.io'},
-            timeout=8.0,
+    def _q_maxmind():
+        if not (k_mm_id and k_mm_key):
+            return {}
+        cred = base64.b64encode(f'{k_mm_id}:{k_mm_key}'.encode('utf-8')).decode('ascii')
+        auth_hdr = {'Authorization': f'Basic {cred}', 'Accept': 'application/json'}
+        if maxmind_minfraud:
+            payload = json.dumps({'device': {'ip_address': ip_str}}).encode('utf-8')
+            mf_hdr = dict(auth_hdr, **{'Content-Type': 'application/json'})
+            st, _, _, body = _ipq_fetch(
+                'https://minfraud.maxmind.com/minfraud/v2.0/insights',
+                q_af, headers=mf_hdr, timeout=9.0, max_bytes=64000, data=payload, method='POST',
+            )
+            if st == 200 and body:
+                try:
+                    d = json.loads(body)
+                    if isinstance(d, dict):
+                        d['_mode'] = 'minfraud'
+                        return d
+                except ValueError:
+                    pass
+            if st not in (401, 402, 403, -1):
+                return {}
+        st2, _, _, body2 = _ipq_fetch(
+            f'https://geolite.info/geoip/v2.1/city/{enc_ip}',
+            q_af, headers=auth_hdr, timeout=8.5, max_bytes=64000,
         )
-        if st == 200 and body:
+        if st2 == 200 and body2:
             try:
-                return json.loads(body).get('data') or {}
+                d2 = json.loads(body2)
+                if isinstance(d2, dict):
+                    d2['_mode'] = 'geolite'
+                    return d2
             except ValueError:
                 pass
         return {}
 
+    def _q_ipqs_raw():
+        enc_k = urllib.parse.quote(k_ipqs, safe='')
+        url = f'https://ipqualityscore.com/api/json/ip/{enc_k}/{enc_ip}?strictness=0&allow_public_access_points=true'
+        st, _, _, body = _ipq_fetch(url, q_af, headers={'Accept': 'application/json'}, timeout=9.0, max_bytes=32000)
+        if st == 200 and body:
+            try:
+                d = json.loads(body)
+                if isinstance(d, dict) and d.get('success') is True:
+                    return d
+            except ValueError:
+                pass
+        return {}
+
+    def _q_ipqs():
+        if not k_ipqs:
+            return {}
+        fp = hashlib.sha256(k_ipqs.encode('utf-8')).hexdigest()[:12]
+        return _ipq_cached_low_quota_call(
+            'IPQS', ip_str, fp, _q_ipqs_raw, quota_guard=quota_guard, force_refresh=force_refresh,
+        )
+
+    def _q_ipregistry():
+        if not k_ipreg:
+            return {}
+        st, _, _, body = _ipq_fetch(
+            f'https://api.ipregistry.co/{enc_ip}',
+            q_af,
+            headers={'Authorization': f'ApiKey {k_ipreg}', 'Accept': 'application/json'},
+            timeout=8.5,
+            max_bytes=64000,
+        )
+        if st == 200 and body:
+            try:
+                d = json.loads(body)
+                return d if isinstance(d, dict) and ('security' in d or 'connection' in d) else {}
+            except ValueError:
+                pass
+        return {}
+
+    def _q_fraudlabs_raw():
+        form = urllib.parse.urlencode({'key': k_fraud, 'ip': ip_str, 'format': 'json'}).encode('utf-8')
+        st, _, _, body = _ipq_fetch(
+            'https://api.fraudlabspro.com/v2/order/screen',
+            q_af,
+            headers={'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json'},
+            timeout=9.0,
+            max_bytes=48000,
+            data=form,
+            method='POST',
+        )
+        if st == 200 and body:
+            try:
+                d = json.loads(body)
+                if isinstance(d, dict) and ('fraudlabspro_score' in d or 'ip_geolocation' in d):
+                    return d
+            except ValueError:
+                pass
+        return {}
+
+    def _q_fraudlabs():
+        if not k_fraud:
+            return {}
+        fp = hashlib.sha256(k_fraud.encode('utf-8')).hexdigest()[:12]
+        return _ipq_cached_low_quota_call(
+            'FraudLabsPro', ip_str, fp, _q_fraudlabs_raw, quota_guard=quota_guard, force_refresh=force_refresh,
+        )
+
+    def _q_ipinfo():
+        merged = {}
+        if k_ipinfo:
+            enc_k = urllib.parse.quote(k_ipinfo, safe='')
+            st_t, _, _, body_t = _ipq_fetch(
+                f'https://ipinfo.io/{enc_ip}/json?token={enc_k}',
+                q_af, headers={'Accept': 'application/json'}, timeout=7.5, max_bytes=32000,
+            )
+            if st_t == 200 and body_t:
+                try:
+                    dt_json = json.loads(body_t)
+                    if isinstance(dt_json, dict) and not dt_json.get('error'):
+                        merged.update(dt_json)
+                except ValueError:
+                    pass
+        st_w, _, _, body_w = _ipq_fetch(
+            f'https://ipinfo.io/widget/demo/{enc_ip}',
+            q_af,
+            headers={'Referer': 'https://ipinfo.io/', 'Origin': 'https://ipinfo.io', 'Accept': 'application/json'},
+            timeout=7.0,
+            max_bytes=48000,
+        )
+        if st_w == 200 and body_w:
+            try:
+                dw = json.loads(body_w).get('data')
+                if isinstance(dw, dict):
+                    for k, v in dw.items():
+                        if k not in merged or isinstance(v, dict):
+                            merged[k] = v
+            except ValueError:
+                pass
+        if not merged and not k_ipinfo:
+            st_f, _, _, body_f = _ipq_fetch(
+                f'https://ipinfo.io/{enc_ip}/json',
+                q_af, headers={'Accept': 'application/json'}, timeout=7.0, max_bytes=24000,
+            )
+            if st_f == 200 and body_f:
+                try:
+                    df = json.loads(body_f)
+                    if isinstance(df, dict) and not df.get('error'):
+                        merged.update(df)
+                except ValueError:
+                    pass
+        return merged
+
     def _q_scam():
-        st, _, _, body = _ipq_fetch(f'https://scamalytics.com/ip/{enc_ip}', socket.AF_INET, timeout=9.0, max_bytes=220000)
+        st, _, _, body = _ipq_fetch(f'https://scamalytics.com/ip/{enc_ip}', q_af, timeout=9.0, max_bytes=220000)
         return _ipq_parse_scamalytics(body) if st == 200 else {}
 
     def _q_dbip():
-        st, _, _, body = _ipq_fetch(f'https://api.db-ip.com/v2/free/{enc_ip}', socket.AF_INET, timeout=8.0, max_bytes=32000)
-        data = {}
+        st, _, _, body = _ipq_fetch(f'https://api.db-ip.com/v2/free/{enc_ip}', q_af, timeout=8.0, max_bytes=32000)
         if st == 200 and body:
             try:
-                data = json.loads(body)
+                d = json.loads(body)
+                return d if isinstance(d, dict) and not d.get('error') else {}
             except ValueError:
-                data = {}
-        return data
+                pass
+        return {}
 
     def _q_ip2loc():
         q = f'https://api.ip2location.io/?ip={enc_ip}'
+        hdrs = {'Accept': 'application/json'}
         if k_ip2loc:
             q += '&key=' + urllib.parse.quote(k_ip2loc, safe='')
-        st, _, _, body = _ipq_fetch(q, socket.AF_INET, timeout=8.0, max_bytes=64000)
+        st, _, _, body = _ipq_fetch(q, q_af, headers=hdrs, timeout=8.0, max_bytes=64000)
         if st == 200 and body:
             try:
-                return json.loads(body)
+                d = json.loads(body)
+                return d if isinstance(d, dict) and not d.get('error') else {}
             except ValueError:
                 pass
         return {}
@@ -2494,7 +2712,7 @@ def _ipq_collect_intel(ip_str, af, api_keys=None):
         url = f'https://api.abuseipdb.com/api/v2/check?ipAddress={enc_ip}&maxAgeInDays=90'
         st, _, _, body = _ipq_fetch(
             url,
-            socket.AF_INET,
+            q_af,
             headers={'Key': k_abuse, 'Accept': 'application/json'},
             timeout=8.0,
             max_bytes=32000,
@@ -2508,49 +2726,67 @@ def _ipq_collect_intel(ip_str, af, api_keys=None):
 
     def _q_ip_api():
         url = f'http://ip-api.com/json/{enc_ip}?fields=status,countryCode,regionName,city,timezone,isp,org,as,hosting,proxy,mobile'
-        st, _, _, body = _ipq_fetch(url, socket.AF_INET, timeout=8.0, max_bytes=16000)
+        st, _, _, body = _ipq_fetch(url, q_af, timeout=8.0, max_bytes=16000)
         if st == 200 and body:
             try:
                 d = json.loads(body)
-                return d if d.get('status') == 'success' else {}
+                return d if isinstance(d, dict) and d.get('status') == 'success' else {}
             except ValueError:
                 pass
         return {}
 
     def _q_ipwhois():
-        st, _, _, body = _ipq_fetch(f'https://ipwho.is/{enc_ip}', socket.AF_INET, timeout=8.0, max_bytes=32000)
+        st, _, _, body = _ipq_fetch(f'https://ipwho.is/{enc_ip}', q_af, timeout=8.0, max_bytes=32000)
         if st == 200 and body:
             try:
                 d = json.loads(body)
-                return d if d.get('success') else {}
+                return d if isinstance(d, dict) and d.get('success') else {}
             except ValueError:
                 pass
         return {}
 
     def _q_ipapi_is():
         q = f'https://api.ipapi.is/?q={enc_ip}'
+        hdrs = {'Accept': 'application/json'}
         if k_ipapi:
+            hdrs['Authorization'] = f'Bearer {k_ipapi}'
             q += '&key=' + urllib.parse.quote(k_ipapi, safe='')
-        st, _, _, body = _ipq_fetch(q, socket.AF_INET, timeout=8.0, max_bytes=64000)
+        st, _, _, body = _ipq_fetch(q, q_af, headers=hdrs, timeout=8.5, max_bytes=64000)
         if st == 200 and body:
             try:
-                return json.loads(body)
+                d = json.loads(body)
+                return d if isinstance(d, dict) and not d.get('error') else {}
             except ValueError:
                 pass
         return {}
 
     def _q_proxycheck():
+        if k_pcheck:
+            qp = urllib.parse.urlencode({'key': k_pcheck, 'vpn': '3', 'asn': '1', 'risk': '2'})
+        else:
+            qp = 'vpn=1&asn=1&risk=1'
         st, _, _, body = _ipq_fetch(
-            f'https://proxycheck.io/v2/{enc_ip}?vpn=1&asn=1&risk=1',
-            socket.AF_INET,
-            timeout=8.0,
+            f'https://proxycheck.io/v2/{enc_ip}?{qp}',
+            q_af,
+            headers={'Accept': 'application/json'},
+            timeout=8.5,
             max_bytes=32000,
         )
         if st == 200 and body:
             try:
                 d = json.loads(body)
-                if d.get('status') == 'ok' and isinstance(d.get(ip_str), dict):
-                    return d[ip_str]
+                if isinstance(d, dict) and d.get('status') in ('ok', 'warning'):
+                    if isinstance(d.get(ip_str), dict):
+                        return d[ip_str]
+                    target_addr = ipaddress.ip_address(ip_str)
+                    for rk, rv in d.items():
+                        if not isinstance(rv, dict):
+                            continue
+                        try:
+                            if ipaddress.ip_address(rk) == target_addr:
+                                return rv
+                        except ValueError:
+                            continue
             except ValueError:
                 pass
         return {}
@@ -2559,7 +2795,7 @@ def _ipq_collect_intel(ip_str, af, api_keys=None):
         meta = {'country': None, 'rir': None}
         st, _, _, body = _ipq_fetch(
             f'https://stat.ripe.net/data/whois/data.json?resource={enc_ip}',
-            socket.AF_INET,
+            q_af,
             timeout=9.0,
             max_bytes=524288,
         )
@@ -2570,17 +2806,33 @@ def _ipq_collect_intel(ip_str, af, api_keys=None):
                 auths = data.get('authorities') or []
                 if auths and isinstance(auths[0], str):
                     meta['rir'] = auths[0].upper()[:16]
+                # Prefer the last (most specific) inetnum/inet6num allocation block country over org headquarters
+                alloc_ccs = []
+                any_ccs = []
                 for bucket in (data.get('records') or [], data.get('irr_records') or []):
                     for grp in bucket:
+                        if not isinstance(grp, list):
+                            continue
+                        grp_keys = {str(rec.get('key', '')).lower() for rec in grp if isinstance(rec, dict)}
+                        is_net_block = bool(grp_keys & {'inetnum', 'inet6num', 'netrange'})
                         for rec in grp:
+                            if not isinstance(rec, dict):
+                                continue
                             if str(rec.get('key', '')).lower() == 'country':
                                 cc = _ipq_cc(rec.get('value'))
-                                if cc and cc != 'EU' and not meta['country']:
-                                    meta['country'] = cc
+                                if cc and cc != 'EU':
+                                    if is_net_block:
+                                        alloc_ccs.append(cc)
+                                    else:
+                                        any_ccs.append(cc)
+                if alloc_ccs:
+                    meta['country'] = alloc_ccs[-1]
+                elif any_ccs:
+                    meta['country'] = any_ccs[0]
             except ValueError:
                 pass
         if not meta['country']:
-            st2, _, _, body2 = _ipq_fetch(f'https://rdap.org/ip/{enc_ip}', socket.AF_INET, timeout=8.0, max_bytes=120000)
+            st2, _, _, body2 = _ipq_fetch(f'https://rdap.org/ip/{enc_ip}', q_af, timeout=8.0, max_bytes=120000)
             if st2 == 200 and body2:
                 try:
                     j2 = json.loads(body2)
@@ -2604,6 +2856,10 @@ def _ipq_collect_intel(ip_str, af, api_keys=None):
         return meta
 
     jobs = {
+        'maxmind': _q_maxmind,
+        'ipqs': _q_ipqs,
+        'ipregistry': _q_ipregistry,
+        'fraudlabs': _q_fraudlabs,
         'ipinfo': _q_ipinfo,
         'scam': _q_scam,
         'dbip': _q_dbip,
@@ -2615,49 +2871,73 @@ def _ipq_collect_intel(ip_str, af, api_keys=None):
         'proxycheck': _q_proxycheck,
         'reg_meta': _q_registered_meta,
     }
-    ipq_workers = 2 if _TINY_MEM_HOST else (min(3, len(jobs)) if _LOW_MEM_HOST else len(jobs))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=ipq_workers) as ex:
+    ipq_workers = 2 if _TINY_MEM_HOST else (min(4, len(jobs)) if _LOW_MEM_HOST else min(14, len(jobs)))
+    ex = concurrent.futures.ThreadPoolExecutor(max_workers=ipq_workers)
+    try:
         futs = {k: ex.submit(fn) for k, fn in jobs.items()}
+        deadline = time.monotonic() + 16.0
         for k, f in futs.items():
+            rem = max(0.1, deadline - time.monotonic())
             try:
-                results[k] = f.result(timeout=12.0)
+                results[k] = f.result(timeout=rem)
             except Exception:
                 results[k] = {}
+    finally:
+        _shutdown_pool_nowait(ex)
     return results
 
 
 def _ipq_probe_media(af, primary_cc):
-    """Probe major streaming, AI, local regional media, and platform region identifiers."""
+    """Probe major streaming, AI platforms, regional local media, and CDN region identifiers."""
     media = {}
     local_media = {}
     platforms = {}
+    g_hdrs = {'Cookie': _IPQ_GOOGLE_CONSENT_COOKIE}
+
+    def _region_type(cc):
+        if not cc or not primary_cc:
+            return None
+        return 'Native' if cc == primary_cc else 'DNS'
 
     def _m_netflix():
-        st1, h1, u1, _ = _ipq_fetch('https://www.netflix.com/title/81280792', af, timeout=8.0, max_bytes=32000)
-        st2, h2, u2, _ = _ipq_fetch('https://www.netflix.com/title/80018499', af, timeout=8.0, max_bytes=32000)
+        st1, h1, u1, b1 = _ipq_fetch('https://www.netflix.com/title/81280792', af, timeout=8.0, max_bytes=32000)
+        if st1 not in (200, 403) and st1 != -1:
+            st1b, h1b, u1b, b1b = _ipq_fetch('https://www.netflix.com/title/70143836', af, timeout=7.5, max_bytes=32000)
+            if st1b == 200:
+                st1, h1, u1, b1 = st1b, h1b, u1b, b1b
+        st2, h2, u2, b2 = _ipq_fetch('https://www.netflix.com/title/80018499', af, timeout=8.0, max_bytes=32000)
+        if st1 == -1 and st2 == -1:
+            return None
         orig_url = h1.get('x-originating-url') or h2.get('x-originating-url') or u1 or u2 or ''
         m = re.search(r'netflix\.com/([a-z]{2})(?:-[a-z]{2})?/title/', orig_url, re.I)
+        if not m:
+            m = re.search(r'"country"\s*:\s*"([A-Z]{2})"', b1 or b2)
         cc = _ipq_cc(m.group(1)) if m else ('US' if (st1 == 200 or st2 == 200) else None)
-        if st1 == 200:
+        if st1 == 200 and 'oh no!' not in b1.lower() and 'not available' not in u1.lower():
             st_lbl = 'Yes'
-        elif st2 == 200:
+        elif st2 == 200 and 'oh no!' not in b2.lower():
             st_lbl = 'OriginalsOnly'
-        elif st1 == -1 and st2 == -1:
-            return None
+        elif st1 == 403 and st2 == 403:
+            st_lbl = 'Block'
         else:
             st_lbl = 'No'
-        typ = ('Native' if cc and primary_cc and cc == primary_cc else ('DNS' if cc and primary_cc else None)) if st_lbl != 'No' else None
+        typ = _region_type(cc) if st_lbl in ('Yes', 'OriginalsOnly') else None
         return {'Status': st_lbl, 'Region': cc, 'Type': typ}
 
     def _m_tiktok():
-        st, _, _, body = _ipq_fetch('https://www.tiktok.com/explore', af, timeout=8.0, max_bytes=200000)
+        st, _, _, body = _ipq_fetch('https://www.tiktok.com/explore', af, timeout=8.0, max_bytes=220000)
+        if st == -1:
+            st, _, _, body = _ipq_fetch('https://www.tiktok.com/', af, timeout=7.5, max_bytes=220000)
         if st == -1:
             return None
-        m = re.search(r'"region":"([A-Z]{2})"', body)
+        if st in (403, 451) or 'access denied' in body[:4000].lower():
+            return {'Status': 'Block', 'Region': None, 'Type': None}
+        m = re.search(r'"region"\s*:\s*"([A-Z]{2})"', body) or re.search(r'"vgeo"\s*:\s*"([A-Z]{2})"', body)
         if st == 200 and m:
             cc = _ipq_cc(m.group(1))
-            typ = 'Native' if (cc and primary_cc and cc == primary_cc) else ('DNS' if cc and primary_cc else None)
-            return {'Status': 'Yes', 'Region': cc, 'Type': typ}
+            if cc in ('CN', 'IN'):
+                return {'Status': 'No', 'Region': cc, 'Type': None}
+            return {'Status': 'Yes', 'Region': cc, 'Type': _region_type(cc)}
         return {'Status': 'No', 'Region': None, 'Type': None}
 
     def _m_disney():
@@ -2665,42 +2945,72 @@ def _ipq_probe_media(af, primary_cc):
         if st == -1:
             return None
         low = body.lower()
-        if st in (403, 451) or 'unavailable' in u.lower() or 'not available in your region' in low:
+        if st in (403, 451) or 'unavailable' in u.lower() or 'not available in your region' in low or 'error-code' in u.lower():
             return {'Status': 'No', 'Region': None, 'Type': None}
-        m = re.search(r'disneyplus\.com/[a-z]{2}-([a-z]{2})', u, re.I) or re.search(r'"countryCode":"([A-Z]{2})"', body)
+        m = (
+            re.search(r'disneyplus\.com/(?:[a-z]{2}-)?([a-z]{2})(?:/|$|\?)', u, re.I)
+            or re.search(r'"countryCode"\s*:\s*"([A-Z]{2})"', body)
+        )
         cc = _ipq_cc(m.group(1)) if m else primary_cc
+        if cc and cc.lower() == 'en':
+            cc = 'US'
         if st == 200 and ('disney' in low or 'bamgrid' in low):
-            typ = 'Native' if (cc and primary_cc and cc == primary_cc) else None
-            return {'Status': 'Yes', 'Region': cc, 'Type': typ}
+            return {'Status': 'Yes', 'Region': cc, 'Type': _region_type(cc)}
         return {'Status': 'No', 'Region': None, 'Type': None}
 
     def _m_youtube():
-        st, _, _, body = _ipq_fetch('https://www.youtube.com/premium', af, timeout=8.0, max_bytes=420000)
+        st, _, _, body = _ipq_fetch('https://www.youtube.com/premium', af, headers=g_hdrs, timeout=8.0, max_bytes=420000)
         if st == -1:
             return None, None
         m = (
-            re.search(r'"countryCode":"([A-Z]{2})"', body)
-            or re.search(r'"GL":"([A-Z]{2})"', body)
-            or re.search(r'"gl":"([A-Z]{2})"', body)
+            re.search(r'"countryCode"\s*:\s*"([A-Z]{2})"', body)
+            or re.search(r'"GL"\s*:\s*"([A-Z]{2})"', body)
+            or re.search(r'"gl"\s*:\s*"([A-Z]{2})"', body)
         )
         cc = _ipq_cc(m.group(1)) if m else primary_cc
         low = body.lower()
         if st == 200 and 'not available in your country' not in low and 'youtube premium is not available' not in low:
-            typ = 'Native' if (cc and primary_cc and cc == primary_cc) else ('DNS' if cc and primary_cc else None)
-            return {'Status': 'Yes', 'Region': cc, 'Type': typ}, cc
+            return {'Status': 'Yes', 'Region': cc, 'Type': _region_type(cc)}, cc
         return {'Status': 'No', 'Region': cc, 'Type': None}, cc
 
     def _m_prime():
         st, _, _, body = _ipq_fetch('https://www.primevideo.com/', af, timeout=8.0, max_bytes=420000)
         if st == -1:
             return None
-        m = re.search(r'"currentTerritory":"([A-Z]{2})"', body) or re.search(r'"territory":"([A-Z]{2})"', body)
+        m = re.search(r'"currentTerritory"\s*:\s*"([A-Z]{2})"', body) or re.search(r'"territory"\s*:\s*"([A-Z]{2})"', body)
         cc = _ipq_cc(m.group(1)) if m else None
         low = body.lower()
         if st == 200 and 'vpn or proxy' not in low and 'service area restriction' not in low:
-            typ = 'Native' if (cc and primary_cc and cc == primary_cc) else None
-            return {'Status': 'Yes', 'Region': cc or primary_cc, 'Type': typ}
+            eff_cc = cc or primary_cc
+            return {'Status': 'Yes', 'Region': eff_cc, 'Type': _region_type(cc)}
         return {'Status': 'No', 'Region': cc, 'Type': None}
+
+    def _m_spotify():
+        st, _, _, body = _ipq_fetch(
+            'https://www.spotify.com/api/signup/v1/account?validate=1',
+            af, headers={'Accept': 'application/json'}, timeout=7.5, max_bytes=16000,
+        )
+        if st == 200 and body:
+            try:
+                d = json.loads(body)
+                if isinstance(d, dict):
+                    cc = _ipq_cc(d.get('country'))
+                    sp_st = d.get('status')
+                    if sp_st == 1 or (d.get('is_country_launched') is True and sp_st not in (20, 320)):
+                        return {'Status': 'Yes', 'Region': cc or primary_cc, 'Type': _region_type(cc)}
+                    if sp_st in (20, 320) or d.get('is_country_launched') is False:
+                        return {'Status': 'No', 'Region': cc, 'Type': None}
+            except ValueError:
+                pass
+        st2, _, u2, body2 = _ipq_fetch('https://www.spotify.com/', af, timeout=7.5, max_bytes=64000)
+        if st2 == -1 and st == -1:
+            return None
+        m = re.search(r'spotify\.com/([a-z]{2})(?:-[a-z]{2})?/', u2, re.I)
+        cc2 = _ipq_cc(m.group(1)) if m else None
+        low2 = body2.lower()
+        if st2 == 200 and 'not available in your country' not in low2 and 'spotify is currently not available' not in low2:
+            return {'Status': 'Yes', 'Region': cc2 or primary_cc, 'Type': _region_type(cc2)}
+        return {'Status': 'No', 'Region': cc2, 'Type': None}
 
     def _m_reddit():
         st, _, _, body = _ipq_fetch('https://www.reddit.com/', af, timeout=8.0, max_bytes=64000)
@@ -2715,15 +3025,54 @@ def _ipq_probe_media(af, primary_cc):
         st_t, _, _, trace = _ipq_fetch('https://chatgpt.com/cdn-cgi/trace', af, timeout=7.0, max_bytes=4096)
         m_loc = re.search(r'loc=([A-Z]{2})', trace)
         cc = _ipq_cc(m_loc.group(1)) if m_loc else None
-        st_a, _, _, body_a = _ipq_fetch('https://api.openai.com/compliance/cookie_requirements', af, timeout=7.0, max_bytes=16000)
-        if st_t == -1 and st_a == -1:
+        st_w, _, u_w, body_w = _ipq_fetch('https://chatgpt.com/', af, timeout=7.5, max_bytes=48000)
+        st_i, _, _, body_i = _ipq_fetch(
+            'https://ios.chat.openai.com/public-api/mobile/server_status/v1',
+            af, headers={'Accept': 'application/json'}, timeout=7.5, max_bytes=16000,
+        )
+        if st_t == -1 and st_w == -1 and st_i == -1:
             return None
-        low = body_a.lower()
-        if 'unsupported_country' in low or st_a in (403, 451) or (cc in _IPQ_CLAUDE_BLOCKED_CC):
+        if cc in _IPQ_OPENAI_BLOCKED_CC:
             return {'Status': 'No', 'Region': cc, 'Type': None}
-        if st_a == 200 or (st_t == 200 and cc):
-            typ = 'Native' if (cc and primary_cc and cc == primary_cc) else None
-            return {'Status': 'Yes', 'Region': cc, 'Type': typ}
+        low_w = body_w.lower()
+        low_i = body_i.lower()
+        web_ok = (
+            st_w == 200
+            and 'unsupported_country' not in low_w
+            and 'unavailable in your country' not in low_w
+            and '/auth/error' not in u_w.lower()
+            and 'vpn' not in low_w[:1500]
+        )
+        app_ok = (
+            st_i == 200
+            and 'unsupported_country' not in low_i
+            and 'cf_details' not in low_i
+            and ('status' in low_i or body_i.strip().startswith('{'))
+        )
+        if web_ok and app_ok:
+            return {'Status': 'Yes', 'Region': cc, 'Type': _region_type(cc)}
+        if web_ok and not app_ok:
+            return {'Status': 'WebOnly', 'Region': cc, 'Type': _region_type(cc)}
+        if app_ok and not web_ok:
+            return {'Status': 'AppOnly', 'Region': cc, 'Type': _region_type(cc)}
+        if st_w == 403 or st_i == 403 or 'cf_details' in low_i:
+            return {'Status': 'Block', 'Region': cc, 'Type': None}
+        return {'Status': 'No', 'Region': cc, 'Type': None}
+
+    def _m_sora():
+        st_t, _, _, trace = _ipq_fetch('https://sora.chatgpt.com/cdn-cgi/trace', af, timeout=7.0, max_bytes=4096)
+        m_loc = re.search(r'loc=([A-Z]{2})', trace)
+        cc = _ipq_cc(m_loc.group(1)) if m_loc else None
+        st_s, _, u_s, body_s = _ipq_fetch('https://sora.chatgpt.com/', af, timeout=7.5, max_bytes=48000)
+        if st_t == -1 and st_s == -1:
+            return None
+        low = body_s.lower()
+        if cc in _IPQ_OPENAI_BLOCKED_CC or st_s == 451 or 'unsupported_country' in low or 'not available in your country' in low:
+            return {'Status': 'No', 'Region': cc, 'Type': None}
+        if st_s == 403 and 'just a moment' not in low:
+            return {'Status': 'Block', 'Region': cc, 'Type': None}
+        if st_s in (200, 302, 307) or (st_t == 200 and cc and 'unavailable' not in u_s.lower()):
+            return {'Status': 'Yes', 'Region': cc, 'Type': _region_type(cc)}
         return {'Status': 'No', 'Region': cc, 'Type': None}
 
     def _m_claude():
@@ -2735,27 +3084,79 @@ def _ipq_probe_media(af, primary_cc):
         if cc and cc in _IPQ_CLAUDE_BLOCKED_CC:
             return {'Status': 'No', 'Region': cc, 'Type': None}
         st_l, _, u_l, body_l = _ipq_fetch('https://claude.ai/login', af, timeout=7.0, max_bytes=32000)
-        if 'unavailable' in u_l.lower() or 'app unavailable' in body_l.lower() or st_l == 451:
+        low = body_l.lower()
+        if 'unavailable' in u_l.lower() or 'app unavailable' in low or st_l == 451:
             return {'Status': 'No', 'Region': cc, 'Type': None}
-        return {'Status': 'Yes', 'Region': cc, 'Type': None}
+        if st_l == 403 and 'cloudflare' in low and 'just a moment' not in low:
+            return {'Status': 'Block', 'Region': cc, 'Type': None}
+        return {'Status': 'Yes', 'Region': cc, 'Type': _region_type(cc)}
 
     def _m_gemini():
-        st, _, u, body = _ipq_fetch('https://gemini.google.com/', af, timeout=8.0, max_bytes=180000)
+        st, _, u, body = _ipq_fetch('https://gemini.google.com/', af, headers=g_hdrs, timeout=8.0, max_bytes=180000)
         if st == -1:
             return None
         low = body.lower()
         cc = primary_cc
-        m = re.search(r'"([A-Z]{2})","https://gemini\.google\.com', body)
+        m = re.search(r'"([A-Z]{2})","https://gemini\.google\.com', body) or re.search(r'"countryCode"\s*:\s*"([A-Z]{2})"', body)
         if m:
-            cc = _ipq_cc(m.group(1))
+            cc = _ipq_cc(m.group(1)) or cc
         if (cc in _IPQ_GEMINI_BLOCKED_CC) or 'gemini.google.com/faq' in u.lower() or 'not available in your country' in low:
             return {'Status': 'No', 'Region': cc, 'Type': None}
         if st == 200:
-            return {'Status': 'Yes', 'Region': cc, 'Type': None}
+            return {'Status': 'Yes', 'Region': cc, 'Type': _region_type(cc)}
+        return {'Status': 'No', 'Region': cc, 'Type': None}
+
+    def _m_grok():
+        st_t, _, _, trace = _ipq_fetch('https://grok.com/cdn-cgi/trace', af, timeout=7.0, max_bytes=4096)
+        m_loc = re.search(r'loc=([A-Z]{2})', trace)
+        cc = _ipq_cc(m_loc.group(1)) if m_loc else primary_cc
+        st_g, _, u_g, body_g = _ipq_fetch('https://grok.com/', af, timeout=7.5, max_bytes=48000)
+        if st_t == -1 and st_g == -1:
+            return None
+        low = body_g.lower()
+        if cc in _IPQ_GROK_BLOCKED_CC or st_g == 451 or 'not available in your region' in low or 'unavailable in your country' in low:
+            return {'Status': 'No', 'Region': cc, 'Type': None}
+        if st_g == 403 and ('access denied' in low or 'blocked' in low):
+            return {'Status': 'Block', 'Region': cc, 'Type': None}
+        if st_g == 200 or (st_t == 200 and 'unavailable' not in u_g.lower()):
+            return {'Status': 'Yes', 'Region': cc, 'Type': _region_type(cc)}
+        return {'Status': 'No', 'Region': cc, 'Type': None}
+
+    def _m_perplexity():
+        st_t, _, _, trace = _ipq_fetch('https://www.perplexity.ai/cdn-cgi/trace', af, timeout=7.0, max_bytes=4096)
+        m_loc = re.search(r'loc=([A-Z]{2})', trace)
+        cc = _ipq_cc(m_loc.group(1)) if m_loc else primary_cc
+        st_a, _, _, body_a = _ipq_fetch(
+            'https://www.perplexity.ai/api/auth/session',
+            af, headers={'Accept': 'application/json'}, timeout=7.5, max_bytes=16000,
+        )
+        if st_t == -1 and st_a == -1:
+            return None
+        if st_a == 200 and body_a.strip().startswith('{'):
+            return {'Status': 'Yes', 'Region': cc, 'Type': _region_type(cc)}
+        if st_a == 403:
+            return {'Status': 'Block', 'Region': cc, 'Type': None}
+        if st_a == 451:
+            return {'Status': 'No', 'Region': cc, 'Type': None}
+        return {'Status': 'Yes' if st_t == 200 else 'No', 'Region': cc, 'Type': None}
+
+    def _m_copilot():
+        st, _, u, body = _ipq_fetch('https://copilot.microsoft.com/', af, timeout=8.0, max_bytes=96000)
+        if st == -1:
+            return None
+        low = body.lower()
+        if 'cn.bing.com' in u.lower() or st == 451 or 'not available in your region' in low or 'service is not available' in low:
+            return {'Status': 'No', 'Region': 'CN' if 'cn.bing.com' in u.lower() else primary_cc, 'Type': None}
+        if st == 403:
+            return {'Status': 'Block', 'Region': primary_cc, 'Type': None}
+        m = re.search(r'"region"\s*:\s*"([A-Z]{2})"', body, re.I)
+        cc = _ipq_cc(m.group(1)) if m else primary_cc
+        if st == 200:
+            return {'Status': 'Yes', 'Region': cc, 'Type': _region_type(cc)}
         return {'Status': 'No', 'Region': cc, 'Type': None}
 
     def _m_google_search():
-        st, _, u, body = _ipq_fetch('https://www.google.com/search?q=test', af, timeout=8.0, max_bytes=120000)
+        st, _, u, body = _ipq_fetch('https://www.google.com/search?q=test', af, headers=g_hdrs, timeout=8.0, max_bytes=120000)
         if st == -1:
             return None
         low = body.lower()
@@ -2779,17 +3180,19 @@ def _ipq_probe_media(af, primary_cc):
         return None
 
     def _p_bing():
-        st, _, _, body = _ipq_fetch('https://www.bing.com/', af, timeout=7.0, max_bytes=180000)
+        st, _, u, body = _ipq_fetch('https://www.bing.com/', af, timeout=7.0, max_bytes=180000)
         if st != 200:
             return None
+        if 'cn.bing.com' in u.lower():
+            return 'CN'
         m = re.search(r'Region:"([A-Z]{2})"', body) or re.search(r'\bcc=([A-Z]{2})\b', body)
         return _ipq_cc(m.group(1)) if m else None
 
     def _p_gplay():
-        st, _, _, body = _ipq_fetch('https://play.google.com/store/apps', af, timeout=7.0, max_bytes=200000)
+        st, _, _, body = _ipq_fetch('https://play.google.com/store/apps', af, headers=g_hdrs, timeout=7.0, max_bytes=200000)
         if st != 200:
             return None
-        m = re.search(r'\bgl=([A-Z]{2})\b', body) or re.search(r'"countryCode":"([A-Z]{2})"', body)
+        m = re.search(r'\bgl=([A-Z]{2})\b', body) or re.search(r'"countryCode"\s*:\s*"([A-Z]{2})"', body)
         return _ipq_cc(m.group(1)) if m else primary_cc
 
     def _p_steam():
@@ -2827,8 +3230,9 @@ def _ipq_probe_media(af, primary_cc):
         'US': (
             ('Hulu', 'Hulu', 'https://www.hulu.com/', ('not available in your region', 'outside the united states')),
             ('Max', 'Max', 'https://www.max.com/', ('not available in your region', 'not yet available')),
-            ('ParamountPlus', 'Paramount+', 'https://www.paramountplus.com/', ('not available in your region', 'geo')),
+            ('ParamountPlus', 'Paramount+', 'https://www.paramountplus.com/', ('not available in your region', 'international')),
             ('Peacock', 'Peacock', 'https://www.peacocktv.com/', ('unavailable in your region', 'not yet available')),
+            ('Crunchyroll', 'Crunchyroll', 'https://www.crunchyroll.com/', ('not available in your region', 'access denied')),
         ),
         'KR': (
             ('CoupangPlay', 'Coupang Play', 'https://www.coupangplay.com/', ('not available', 'access denied')),
@@ -2836,16 +3240,21 @@ def _ipq_probe_media(af, primary_cc):
         ),
         'JP': (
             ('Abema', 'Abema', 'https://api.abema.io/v1/ip/check?device=android', ('"isoCountryCode":"JP"',)),
+            ('UNEXT', 'U-NEXT', 'https://video.unext.jp/', ('not available', 'outside japan', 'access denied')),
             ('DMM', 'DMM', 'https://www.dmm.com/', ('not available in your region', 'foreign')),
             ('TVer', 'TVer', 'https://tver.jp/', ('not available', 'overseas')),
+            ('NicoNico', 'Niconico', 'https://www.nicovideo.jp/', ('not available in your region', 'same region')),
         ),
         'HK': (
             ('Viu', 'Viu', 'https://www.viu.com/', ('not available in your region', 'service not available')),
             ('MyTVSuper', 'myTV SUPER', 'https://www.mytvsuper.com/', ('not available in your region',)),
+            ('NowE', 'Now E', 'https://www.nowe.com/', ('not available in your region', 'outside hong kong')),
         ),
         'TW': (
-            ('Bahamut', '巴哈姆特动画疯', 'https://ani.gamer.com.tw/', ('not available', 'forbidden')),
-            ('KKTV', 'KKTV', 'https://www.kktv.me/', ('not available',)),
+            ('Bahamut', '巴哈姆特动画疯', 'https://ani.gamer.com.tw/ajax/token.php?adID=89422&sn=37783', ('"animeSn"',)),
+            ('KKTV', 'KKTV', 'https://api.kktv.me/v3/ipcheck', ('"is_allowed":true',)),
+            ('CatchPlay', 'CATCHPLAY+', 'https://www.catchplay.com/tw/', ('not available', 'access denied')),
+            ('friDay', 'friDay影音', 'https://video.friday.tw/', ('not available', 'overseas', 'access denied')),
         ),
         'SG': (
             ('meWATCH', 'meWATCH', 'https://www.mewatch.sg/', ('not available in your region',)),
@@ -2853,6 +3262,7 @@ def _ipq_probe_media(af, primary_cc):
         'GB': (
             ('BBCiPlayer', 'BBC iPlayer', 'https://www.bbc.co.uk/iplayer', ('only works in the uk', 'outside the uk')),
             ('ITVX', 'ITVX', 'https://www.itv.com/', ('outside the uk', 'not available')),
+            ('DAZN', 'DAZN', 'https://www.dazn.com/', ('not available in your country', 'vpn')),
         ),
     }
 
@@ -2863,6 +3273,13 @@ def _ipq_probe_media(af, primary_cc):
         if key == 'Abema':
             ok = '"isoCountryCode":"JP"' in body
             return {'Name': display, 'Status': 'Yes' if ok else 'No', 'Region': 'JP' if ok else None}
+        if key == 'Bahamut':
+            ok = '"animeSn"' in body
+            return {'Name': display, 'Status': 'Yes' if ok else 'No', 'Region': 'TW' if ok else None}
+        if key == 'KKTV':
+            compact = re.sub(r'\s+', '', body)
+            ok = '"is_allowed":true' in compact
+            return {'Name': display, 'Status': 'Yes' if ok else 'No', 'Region': 'TW' if ok else None}
         low = body.lower()
         blocked = st in (403, 451) or any(mk in low for mk in markers)
         if st == 200 and not blocked:
@@ -2875,10 +3292,15 @@ def _ipq_probe_media(af, primary_cc):
         'm:DisneyPlus': _m_disney,
         'm:YouTube': _m_youtube,
         'm:AmazonPrimeVideo': _m_prime,
+        'm:Spotify': _m_spotify,
         'm:Reddit': _m_reddit,
         'm:ChatGPT': _m_chatgpt,
+        'm:Sora': _m_sora,
         'm:Claude': _m_claude,
         'm:Gemini': _m_gemini,
+        'm:Grok': _m_grok,
+        'm:Perplexity': _m_perplexity,
+        'm:Copilot': _m_copilot,
         'm:GoogleSearch': _m_google_search,
         'p:Apple': _p_apple,
         'p:iQIYI': _p_iqiyi,
@@ -2891,11 +3313,14 @@ def _ipq_probe_media(af, primary_cc):
         jobs[f'l:{key}'] = (lambda k=key, d=display, u=url, m=markers: _probe_local(k, d, u, m))
 
     media_workers = 2 if _TINY_MEM_HOST else (3 if _LOW_MEM_HOST else 12)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=media_workers) as ex:
+    ex = concurrent.futures.ThreadPoolExecutor(max_workers=media_workers)
+    try:
         futs = {k: ex.submit(fn) for k, fn in jobs.items()}
+        deadline = time.monotonic() + 20.0
         for k, f in futs.items():
+            rem = max(0.1, deadline - time.monotonic())
             try:
-                res = f.result(timeout=12.0)
+                res = f.result(timeout=rem)
             except Exception:
                 res = None
             if res is None:
@@ -2913,6 +3338,8 @@ def _ipq_probe_media(af, primary_cc):
                     platforms[k[2:]] = res
             elif k.startswith('l:'):
                 local_media[k[2:]] = res
+    finally:
+        _shutdown_pool_nowait(ex)
 
     return media, local_media, platforms
 
@@ -3029,11 +3456,14 @@ def _ipq_reverse_for_dnsbl(ip_str, family):
 
 
 _IPQ_NAMED_DNSBL = (
-    ('Spamhaus', 'zen.spamhaus.org'),
+    ('Spamhaus ZEN', 'zen.spamhaus.org'),
+    ('Spamhaus SBL', 'sbl.spamhaus.org'),
+    ('Spamhaus XBL', 'xbl.spamhaus.org'),
     ('Barracuda', 'b.barracudacentral.org'),
     ('SpamCop', 'bl.spamcop.net'),
+    ('CBL Abuseat', 'cbl.abuseat.org'),
     ('SORBS', 'dnsbl.sorbs.net'),
-    ('UCEPROTECT', 'dnsbl-1.uceprotect.net'),
+    ('UCEPROTECT-1', 'dnsbl-1.uceprotect.net'),
     ('DroneBL', 'dnsbl.dronebl.org'),
     ('0spam', 'bl.0spam.org'),
     ('Mailspike', 'bl.mailspike.net'),
@@ -3041,16 +3471,20 @@ _IPQ_NAMED_DNSBL = (
     ('NordSpam', 'bl.nordspam.com'),
     ('SpamRATS', 'all.spamrats.com'),
     ('PSBL', 'psbl.surriel.com'),
+    ('SPFBL', 'dnsbl.spfbl.net'),
 )
 
 
 def _ipq_probe_mail(ip_str, family):
-    """Check outbound TCP port 25 connectivity and concurrent DNSBL status."""
+    """Check outbound TCP port 25 across 6 major providers and concurrent DNSBL status."""
     af = socket.AF_INET6 if family == 'ipv6' else socket.AF_INET
     mx_targets = (
         ('Gmail', 'gmail-smtp-in.l.google.com'),
         ('Outlook', 'outlook-com.olc.protection.outlook.com'),
         ('Apple', 'mx01.mail.icloud.com'),
+        ('Yahoo', 'mta5.am0.yahoodns.net'),
+        ('ProtonMail', 'mail.protonmail.ch'),
+        ('QQ', 'mx3.qq.com'),
     )
     mail = {}
 
@@ -3068,22 +3502,33 @@ def _ipq_probe_mail(ip_str, family):
     rev = _ipq_reverse_for_dnsbl(ip_str, family)
     zones = _IPQ_DNSBL_V6 if family == 'ipv6' else _IPQ_DNSBL_V4
     dns_servers = _ipq_system_dns_servers()
-    dns_srv = dns_servers[0] if dns_servers else '1.1.1.1'
-    zone_status = {}
+    dns_primary = dns_servers[0] if dns_servers else '1.1.1.1'
+    dns_backup = dns_servers[1] if len(dns_servers) > 1 else '8.8.8.8'
 
+    def _query_zone(z):
+        qname = f'{rev}.{z}'
+        r = _ipq_dns_query_a(qname, dns_primary, 1.4)
+        if r is None and dns_backup != dns_primary:
+            r = _ipq_dns_query_a(qname, dns_backup, 1.4)
+        return r
+
+    zone_status = {}
     mail_workers = 4 if _LOW_MEM_HOST else 24
-    with concurrent.futures.ThreadPoolExecutor(max_workers=mail_workers) as ex:
+    ex = concurrent.futures.ThreadPoolExecutor(max_workers=mail_workers)
+    try:
         mx_futs = {name: ex.submit(_test_mx, host) for name, host in mx_targets}
-        bl_futs = {z: ex.submit(_ipq_dns_query_a, f'{rev}.{z}', dns_srv, 1.5) for z in zones} if rev else {}
+        bl_futs = {z: ex.submit(_query_zone, z) for z in zones} if rev else {}
         for name, f in mx_futs.items():
             try:
                 mail[name] = bool(f.result(timeout=4.0))
             except Exception:
                 mail[name] = False
         clean_n = listed_n = 0
+        deadline = time.monotonic() + 10.0
         for z, f in bl_futs.items():
+            rem = max(0.05, deadline - time.monotonic())
             try:
-                r = f.result(timeout=2.5)
+                r = f.result(timeout=rem)
             except Exception:
                 r = None
             zone_status[z] = r
@@ -3091,6 +3536,8 @@ def _ipq_probe_mail(ip_str, family):
                 clean_n += 1
             elif r == 'listed':
                 listed_n += 1
+    finally:
+        _shutdown_pool_nowait(ex)
 
     mail['Port25'] = any(mail.get(k) is True for k, _ in mx_targets)
     if clean_n + listed_n > 0:
@@ -3108,14 +3555,29 @@ def _ipq_probe_mail(ip_str, family):
     return mail, named_hits
 
 
-def _collect_ip_quality(family, api_keys=None):
+def _collect_ip_quality(family, api_keys=None, *, quota_guard=True, force_refresh=False, maxmind_minfraud=False):
     """Run full pure-Python IP quality inspection for one address family (ipv4/ipv6)."""
     ip_str = _ipq_detect_public_ip(family)
     if not ip_str:
         return None
     af = socket.AF_INET6 if family == 'ipv6' else socket.AF_INET
-    intel = _ipq_collect_intel(ip_str, af, api_keys=api_keys)
+    intel = _ipq_collect_intel(
+        ip_str,
+        af,
+        api_keys=api_keys,
+        quota_guard=quota_guard,
+        force_refresh=force_refresh,
+        maxmind_minfraud=maxmind_minfraud,
+    )
 
+    mm_raw = intel.get('maxmind') or {}
+    mm_mode = mm_raw.get('_mode')
+    mm_place = (mm_raw.get('ip_address') if mm_mode == 'minfraud' else mm_raw) or {}
+    mm_traits = mm_place.get('traits') if isinstance(mm_place.get('traits'), dict) else {}
+    ipqs = intel.get('ipqs') or {}
+    ipreg = intel.get('ipregistry') or {}
+    fraud = intel.get('fraudlabs') or {}
+    fraud_geo = fraud.get('ip_geolocation') if isinstance(fraud.get('ip_geolocation'), dict) else {}
     ipinfo = intel.get('ipinfo') or {}
     scam = intel.get('scam') or {}
     dbip = intel.get('dbip') or {}
@@ -3126,7 +3588,9 @@ def _collect_ip_quality(family, api_keys=None):
     ipapi_is = intel.get('ipapi_is') or {}
     pcheck = intel.get('proxycheck') or {}
     reg_meta = intel.get('reg_meta') or {}
-    reg_cc = reg_meta.get('country')
+
+    mm_reg_cc = _ipq_cc((mm_place.get('registered_country') or {}).get('iso_code') if isinstance(mm_place.get('registered_country'), dict) else None)
+    reg_cc = mm_reg_cc or reg_meta.get('country')
 
     geo = {}
     cc_votes = {}
@@ -3139,85 +3603,170 @@ def _collect_ip_quality(family, api_keys=None):
         if cc:
             cc_votes[cc] = cc_votes.get(cc, 0) + 1
 
+    mm_cc = (mm_place.get('country') or {}).get('iso_code') if isinstance(mm_place.get('country'), dict) else None
+    mm_names = (mm_place.get('city') or {}).get('names') if isinstance(mm_place.get('city'), dict) else {}
+    mm_city = (mm_names.get('en') or mm_names.get('zh-CN')) if isinstance(mm_names, dict) else None
+    ipreg_loc = ipreg.get('location') if isinstance(ipreg.get('location'), dict) else {}
+    ipreg_cc = (ipreg_loc.get('country') or {}).get('code') if isinstance(ipreg_loc.get('country'), dict) else None
     ipapi_loc = ipapi_is.get('location') if isinstance(ipapi_is.get('location'), dict) else {}
+
+    _add_geo('MaxMind', mm_cc, mm_city)
+    _add_geo('IPQS', ipqs.get('country_code'), ipqs.get('city'))
+    _add_geo('AbuseIPDB', abuse.get('countryCode'), None)
+    _add_geo('ipapi', ipapi_loc.get('country_code') or ipapi_is.get('country_code') or ipapi_is.get('country'), ipapi_loc.get('city') or ipapi_is.get('city'))
+    _add_geo('IP2LOCATION', ip2loc.get('country_code'), ip2loc.get('city_name'))
+    _add_geo('ProxyCheck', pcheck.get('isocode'), pcheck.get('city'))
+    _add_geo('IPregistry', ipreg_cc, ipreg_loc.get('city'))
+    _add_geo('FraudLabsPro', fraud_geo.get('country_code'), fraud_geo.get('city'))
     _add_geo('IPinfo', ipinfo.get('country'), ipinfo.get('city'))
     _add_geo('SCAMALYTICS', scam.get('country'), scam.get('city'))
     _add_geo('DBIP', dbip.get('countryCode'), dbip.get('city'))
-    _add_geo('IP2LOCATION', ip2loc.get('country_code'), ip2loc.get('city_name'))
-    _add_geo('AbuseIPDB', abuse.get('countryCode'), None)
     _add_geo('ip-api', ip_api.get('countryCode'), ip_api.get('city'))
     _add_geo('IPWHOIS', ipwhois.get('country_code'), ipwhois.get('city'))
-    _add_geo('ipapi', ipapi_loc.get('country_code') or ipapi_is.get('country_code') or ipapi_is.get('country'), ipapi_loc.get('city') or ipapi_is.get('city'))
-    _add_geo('ProxyCheck', pcheck.get('isocode'), pcheck.get('city'))
 
     primary_cc = max(cc_votes, key=cc_votes.get) if cc_votes else None
     primary_city = (
-        _ipq_clean_text(ipinfo.get('city'), 60)
+        _ipq_clean_text(mm_city, 60)
+        or _ipq_clean_text(ipinfo.get('city'), 60)
+        or _ipq_clean_text(ipapi_loc.get('city'), 60)
+        or _ipq_clean_text(ipreg_loc.get('city'), 60)
         or _ipq_clean_text(ip_api.get('city'), 60)
         or _ipq_clean_text(dbip.get('city'), 60)
         or _ipq_clean_text(ip2loc.get('city_name'), 60)
     )
 
+    ipreg_conn = ipreg.get('connection') if isinstance(ipreg.get('connection'), dict) else {}
     asn_str = None
     for cand in (
-        (ipinfo.get('asn') or {}).get('asn') if isinstance(ipinfo.get('asn'), dict) else None,
-        ip2loc.get('asn'),
         (ipapi_is.get('asn') or {}).get('asn') if isinstance(ipapi_is.get('asn'), dict) else None,
+        mm_traits.get('autonomous_system_number'),
+        ipreg_conn.get('asn'),
+        (ipinfo.get('asn') or {}).get('asn') if isinstance(ipinfo.get('asn'), dict) else ipinfo.get('org'),
+        ip2loc.get('asn'),
+        ipqs.get('ASN'),
         (ipwhois.get('connection') or {}).get('asn') if isinstance(ipwhois.get('connection'), dict) else None,
         ip_api.get('as'),
         pcheck.get('asn'),
     ):
         if cand is None:
             continue
-        m_as = re.search(r'(\d{1,10})', str(cand))
-        if m_as:
+        m_as = re.search(r'(?:^|\b)(?:AS)?(\d{1,10})(?:\b|$)', str(cand), re.I)
+        if m_as and int(m_as.group(1)) > 0:
             asn_str = 'AS' + m_as.group(1)
             break
 
+    ipinfo_org_clean = None
+    if isinstance(ipinfo.get('org'), str):
+        ipinfo_org_clean = re.sub(r'^AS\d+\s+', '', ipinfo['org'].strip(), flags=re.I)
     org = (
-        _ipq_clean_text((ipinfo.get('asn') or {}).get('name') if isinstance(ipinfo.get('asn'), dict) else None)
+        _ipq_clean_text((ipapi_is.get('asn') or {}).get('org') if isinstance(ipapi_is.get('asn'), dict) else None)
+        or _ipq_clean_text(mm_traits.get('autonomous_system_organization') or mm_traits.get('organization'))
+        or _ipq_clean_text(ipreg_conn.get('organization'))
+        or _ipq_clean_text((ipinfo.get('asn') or {}).get('name') if isinstance(ipinfo.get('asn'), dict) else ipinfo_org_clean)
         or _ipq_clean_text(ip2loc.get('as'))
-        or _ipq_clean_text((ipapi_is.get('asn') or {}).get('org') if isinstance(ipapi_is.get('asn'), dict) else None)
+        or _ipq_clean_text(ipqs.get('organization'))
         or _ipq_clean_text(abuse.get('isp'))
         or _ipq_clean_text(ip_api.get('org') or ip_api.get('isp'))
         or _ipq_clean_text(pcheck.get('organisation') or pcheck.get('provider'))
+        or _ipq_clean_text(fraud_geo.get('isp_name'))
     )
 
     scores = {}
-    if isinstance(ip2loc.get('fraud_score'), (int, float)) and 0 <= ip2loc['fraud_score'] <= 100:
-        scores['IP2LOCATION'] = int(round(ip2loc['fraud_score']))
+    if mm_mode == 'minfraud' and isinstance(mm_place.get('risk'), (int, float)) and 0 <= mm_place['risk'] <= 100:
+        scores['MaxMind'] = round(float(mm_place['risk']), 1)
+    if isinstance(ipqs.get('fraud_score'), (int, float)) and 0 <= ipqs['fraud_score'] <= 100:
+        scores['IPQS'] = int(round(ipqs['fraud_score']))
     if isinstance(abuse.get('abuseConfidenceScore'), (int, float)) and 0 <= abuse['abuseConfidenceScore'] <= 100:
         scores['AbuseIPDB'] = int(round(abuse['abuseConfidenceScore']))
-    if isinstance(scam.get('score'), int):
-        scores['SCAMALYTICS'] = scam['score']
+    abuser_level = None
     if isinstance(ipapi_is.get('company'), dict):
-        ab_raw = str(ipapi_is['company'].get('abuser_score') or '').split()[0]
-        try:
-            ab_num = float(ab_raw)
-            if 0 <= ab_num <= 1:
-                scores['ipapi'] = f'{ab_num * 100:.2f}%'
-        except ValueError:
-            pass
+        ab_full = str(ipapi_is['company'].get('abuser_score') or '').strip()
+        if ab_full:
+            ab_raw = ab_full.split()[0]
+            m_lvl = re.search(r'\(([^)]{1,20})\)', ab_full)
+            if m_lvl:
+                abuser_level = _ipq_clean_text(m_lvl.group(1), 24)
+            try:
+                ab_num = float(ab_raw)
+                if 0 <= ab_num <= 1:
+                    scores['ipapi'] = f'{ab_num * 100:.2f}%'
+            except ValueError:
+                pass
+    if isinstance(ip2loc.get('fraud_score'), (int, float)) and 0 <= ip2loc['fraud_score'] <= 100:
+        scores['IP2LOCATION'] = int(round(ip2loc['fraud_score']))
     if isinstance(pcheck.get('risk'), (int, float)) and 0 <= pcheck['risk'] <= 100:
         scores['ProxyCheck'] = int(round(pcheck['risk']))
+    if isinstance(fraud.get('fraudlabspro_score'), (int, float)) and 0 <= fraud['fraudlabspro_score'] <= 100:
+        scores['FraudLabsPro'] = int(round(fraud['fraudlabspro_score']))
+    if isinstance(scam.get('score'), int):
+        scores['SCAMALYTICS'] = scam['score']
 
-    factors = {k: {} for k in ('Proxy', 'Tor', 'VPN', 'Server', 'Abuser', 'Robot', 'CountryCode')}
+    factors = {k: {} for k in ('Proxy', 'Tor', 'VPN', 'Server', 'Abuser', 'Threat', 'Robot', 'CountryCode')}
     for prov, g in geo.items():
         if g.get('Country'):
             factors['CountryCode'][prov] = g['Country']
+
+    if mm_mode == 'minfraud':
+        anon = mm_place.get('anonymizer') if isinstance(mm_place.get('anonymizer'), dict) else {}
+        factors['Proxy']['MaxMind'] = bool(anon.get('is_public_proxy') or anon.get('is_residential_proxy'))
+        factors['VPN']['MaxMind'] = bool(anon.get('is_anonymous_vpn'))
+        factors['Tor']['MaxMind'] = bool(anon.get('is_tor_exit_node'))
+        factors['Server']['MaxMind'] = bool(anon.get('is_hosting_provider'))
+
+    if ipqs:
+        for src_k, dst_k in (
+            ('proxy', 'Proxy'),
+            ('vpn', 'VPN'),
+            ('tor', 'Tor'),
+            ('recent_abuse', 'Abuser'),
+            ('bot_status', 'Robot'),
+        ):
+            if isinstance(ipqs.get(src_k), bool):
+                factors[dst_k]['IPQS'] = ipqs[src_k]
+        ipqs_ut = _ipq_norm_type(ipqs.get('connection_type'))
+        ipqs_sv = _ipq_server_flag(ipqs_ut)
+        if ipqs_sv is not None:
+            factors['Server']['IPQS'] = ipqs_sv
+
+    if ipreg:
+        sec = ipreg.get('security') if isinstance(ipreg.get('security'), dict) else {}
+        if sec:
+            if isinstance(sec.get('is_proxy'), bool):
+                factors['Proxy']['IPregistry'] = sec['is_proxy']
+            if isinstance(sec.get('is_vpn'), bool):
+                factors['VPN']['IPregistry'] = sec['is_vpn']
+            if isinstance(sec.get('is_tor'), bool) or isinstance(sec.get('is_tor_exit'), bool):
+                factors['Tor']['IPregistry'] = bool(sec.get('is_tor') or sec.get('is_tor_exit'))
+            if isinstance(sec.get('is_cloud_provider'), bool):
+                factors['Server']['IPregistry'] = sec['is_cloud_provider']
+            if isinstance(sec.get('is_abuser'), bool):
+                factors['Abuser']['IPregistry'] = sec['is_abuser']
+            if any(isinstance(sec.get(k), bool) for k in ('is_threat', 'is_attacker', 'is_bogon')):
+                factors['Threat']['IPregistry'] = bool(sec.get('is_threat') or sec.get('is_attacker') or sec.get('is_bogon'))
+
+    if fraud_geo:
+        if isinstance(fraud_geo.get('is_proxy'), bool):
+            factors['Proxy']['FraudLabsPro'] = fraud_geo['is_proxy']
+        if isinstance(fraud_geo.get('is_in_blacklist'), bool):
+            factors['Threat']['FraudLabsPro'] = fraud_geo['is_in_blacklist']
+        fl_sv = _ipq_server_flag(_ipq_norm_type(fraud_geo.get('usage_type')))
+        if fl_sv is not None:
+            factors['Server']['FraudLabsPro'] = fl_sv
 
     priv = ipinfo.get('privacy') if isinstance(ipinfo.get('privacy'), dict) else {}
     if priv:
         for src_k, dst_k in (('proxy', 'Proxy'), ('tor', 'Tor'), ('vpn', 'VPN'), ('hosting', 'Server')):
             if isinstance(priv.get(src_k), bool):
                 factors[dst_k]['IPinfo'] = priv[src_k]
+
     for fkey, fval in (scam.get('factors') or {}).items():
         if isinstance(fval, bool) and fkey in factors:
             factors[fkey]['SCAMALYTICS'] = fval
+
     if ip2loc:
-        if isinstance(ip2loc.get('is_proxy'), bool):
-            factors['Proxy']['IP2LOCATION'] = ip2loc['is_proxy']
         px_obj = ip2loc.get('proxy') if isinstance(ip2loc.get('proxy'), dict) else {}
+        if isinstance(ip2loc.get('is_proxy'), bool):
+            factors['Proxy']['IP2LOCATION'] = bool(ip2loc['is_proxy'] or px_obj.get('is_residential_proxy'))
         if px_obj:
             for src_k, dst_k in (
                 ('is_tor', 'Tor'),
@@ -3228,11 +3777,21 @@ def _collect_ip_quality(family, api_keys=None):
             ):
                 if isinstance(px_obj.get(src_k), bool):
                     factors[dst_k]['IP2LOCATION'] = px_obj[src_k]
+        elif ip2loc.get('usage_type'):
+            i2_sv = _ipq_server_flag(_ipq_norm_type(ip2loc.get('usage_type')))
+            if i2_sv is not None:
+                factors['Server']['IP2LOCATION'] = i2_sv
+
     if abuse:
         if isinstance(abuse.get('isTor'), bool):
             factors['Tor']['AbuseIPDB'] = abuse['isTor']
         if isinstance(abuse.get('abuseConfidenceScore'), (int, float)):
             factors['Abuser']['AbuseIPDB'] = abuse['abuseConfidenceScore'] >= 25
+            factors['Threat']['AbuseIPDB'] = abuse['abuseConfidenceScore'] >= 50
+        ab_sv = _ipq_server_flag(_ipq_norm_type(abuse.get('usageType')))
+        if ab_sv is not None:
+            factors['Server']['AbuseIPDB'] = ab_sv
+
     if ipapi_is:
         for src_k, dst_k in (
             ('is_proxy', 'Proxy'),
@@ -3242,24 +3801,66 @@ def _collect_ip_quality(family, api_keys=None):
             ('is_abuser', 'Abuser'),
             ('is_crawler', 'Robot'),
         ):
-            if isinstance(ipapi_is.get(src_k), bool):
-                factors[dst_k]['ipapi'] = ipapi_is[src_k]
+            bv = _ipq_truthy_bool(ipapi_is.get(src_k))
+            if bv is not None:
+                factors[dst_k]['ipapi'] = bv
+        bogon_v = _ipq_truthy_bool(ipapi_is.get('is_bogon'))
+        if bogon_v is not None:
+            factors['Threat']['ipapi'] = bool(bogon_v or factors['Abuser'].get('ipapi', False))
+
     if ip_api:
         if isinstance(ip_api.get('proxy'), bool):
             factors['Proxy']['ip-api'] = ip_api['proxy']
         if isinstance(ip_api.get('hosting'), bool):
             factors['Server']['ip-api'] = ip_api['hosting']
+
+    if ipwhois:
+        w_sec = ipwhois.get('security') if isinstance(ipwhois.get('security'), dict) else {}
+        for src_k, dst_k in (('proxy', 'Proxy'), ('vpn', 'VPN'), ('tor', 'Tor'), ('hosting', 'Server')):
+            if isinstance(w_sec.get(src_k), bool):
+                factors[dst_k]['IPWHOIS'] = w_sec[src_k]
+
     if pcheck:
-        px = pcheck.get('proxy')
+        px = str(pcheck.get('proxy') or '').lower()
         if px in ('yes', 'no'):
             factors['Proxy']['ProxyCheck'] = (px == 'yes')
-        pt = str(pcheck.get('type') or '').lower()
-        if pt:
-            factors['VPN']['ProxyCheck'] = ('vpn' in pt)
-            factors['Server']['ProxyCheck'] = any(k in pt for k in ('hosting', 'business', 'datacenter'))
+        vp = str(pcheck.get('vpn') or '').lower()
+        if vp in ('yes', 'no'):
+            factors['VPN']['ProxyCheck'] = (vp == 'yes')
+        pt_raw = str(pcheck.get('type') or '').strip()
+        if pt_raw:
+            pt_low = pt_raw.lower()
+            if 'VPN' not in factors['VPN']:
+                pass
+            if 'ProxyCheck' not in factors['VPN']:
+                factors['VPN']['ProxyCheck'] = ('vpn' in pt_low)
+            factors['Tor']['ProxyCheck'] = ('tor' in pt_low)
+            pc_sv = _ipq_server_flag(_ipq_norm_type(pt_raw))
+            if pc_sv is not None:
+                factors['Server']['ProxyCheck'] = pc_sv
 
     usage_types = {}
     company_types = {}
+    if mm_traits.get('user_type'):
+        u = _ipq_norm_type(mm_traits.get('user_type'))
+        if u:
+            usage_types['MaxMind'] = u
+    if ipqs.get('connection_type'):
+        u = _ipq_norm_type(ipqs.get('connection_type'))
+        if u:
+            usage_types['IPQS'] = u
+    if ipreg_conn.get('type'):
+        u = _ipq_norm_type(ipreg_conn.get('type'))
+        if u:
+            usage_types['IPregistry'] = u
+    if isinstance(ipreg.get('company'), dict) and ipreg['company'].get('type'):
+        c_t = _ipq_norm_type(ipreg['company'].get('type'))
+        if c_t:
+            company_types['IPregistry'] = c_t
+    if fraud_geo.get('usage_type'):
+        u = _ipq_norm_type(fraud_geo.get('usage_type'))
+        if u:
+            usage_types['FraudLabsPro'] = u
     if isinstance(ipinfo.get('asn'), dict):
         u = _ipq_norm_type(ipinfo['asn'].get('type'))
         if u:
@@ -3284,6 +3885,8 @@ def _collect_ip_quality(family, api_keys=None):
         u = _ipq_norm_type(ipapi_is['asn'].get('type'))
         if u:
             usage_types['ipapi'] = u
+    elif _ipq_truthy_bool(ipapi_is.get('is_datacenter')) is True:
+        usage_types['ipapi'] = 'Hosting'
     if isinstance(ipapi_is.get('company'), dict) and ipapi_is['company'].get('type'):
         c_t = _ipq_norm_type(ipapi_is['company'].get('type'))
         if c_t:
@@ -3302,42 +3905,73 @@ def _collect_ip_quality(family, api_keys=None):
     if isinstance(scam.get('factors'), dict) and isinstance(scam['factors'].get('Server'), bool):
         usage_types['SCAMALYTICS'] = 'Hosting' if scam['factors']['Server'] else 'ISP'
 
-    ip_type = next(iter(usage_types.values()), None)
+    # Priority-weighted vote across usage_types
+    vote_counts = {}
+    for ut in usage_types.values():
+        vote_counts[ut] = vote_counts.get(ut, 0) + 1
+    ip_type = max(vote_counts, key=vote_counts.get) if vote_counts else None
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
-        fut_media = ex.submit(_ipq_probe_media, af, primary_cc)
-        fut_mail = ex.submit(_ipq_probe_mail, ip_str, family)
-        media, local_media, platforms = fut_media.result(timeout=25.0)
-        mail, named_hits = fut_mail.result(timeout=20.0)
+    ex_outer = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+    try:
+        fut_media = ex_outer.submit(_ipq_probe_media, af, primary_cc)
+        fut_mail = ex_outer.submit(_ipq_probe_mail, ip_str, family)
+        try:
+            media, local_media, platforms = fut_media.result(timeout=26.0)
+        except Exception:
+            media, local_media, platforms = {}, {}, {}
+        try:
+            mail, named_hits = fut_mail.result(timeout=20.0)
+        except Exception:
+            mail, named_hits = {}, []
+    finally:
+        _shutdown_pool_nowait(ex_outer)
 
     if isinstance(abuse.get('abuseConfidenceScore'), (int, float)):
         named_hits.append({'name': 'AbuseIPDB', 'listed': abuse['abuseConfidenceScore'] >= 25})
+    if isinstance(fraud_geo.get('is_in_blacklist'), bool):
+        named_hits.append({'name': 'FraudLabs', 'listed': fraud_geo['is_in_blacklist']})
 
+    mm_loc_obj = mm_place.get('location') if isinstance(mm_place.get('location'), dict) else {}
+    ipreg_tz = (ipreg.get('time_zone') or {}).get('id') if isinstance(ipreg.get('time_zone'), dict) else None
     tz = (
-        _ipq_clean_text(ipinfo.get('timezone'), 60)
+        _ipq_clean_text(mm_loc_obj.get('time_zone'), 60)
+        or _ipq_clean_text(ipinfo.get('timezone'), 60)
+        or _ipq_clean_text(ipreg_tz, 60)
         or _ipq_clean_text(ip_api.get('timezone'), 60)
         or _ipq_clean_text((ipwhois.get('timezone') or {}).get('id') if isinstance(ipwhois.get('timezone'), dict) else None, 60)
         or _ipq_clean_text(ipapi_loc.get('timezone'), 60)
+        or _ipq_clean_text(ipqs.get('timezone'), 60)
     )
     as_domain = (
-        _ipq_clean_text((ipinfo.get('asn') or {}).get('domain') if isinstance(ipinfo.get('asn'), dict) else None, 80)
-        or _ipq_clean_text((ipapi_is.get('asn') or {}).get('domain') if isinstance(ipapi_is.get('asn'), dict) else None, 80)
+        _ipq_clean_text((ipapi_is.get('asn') or {}).get('domain') if isinstance(ipapi_is.get('asn'), dict) else None, 80)
+        or _ipq_clean_text((ipinfo.get('asn') or {}).get('domain') if isinstance(ipinfo.get('asn'), dict) else None, 80)
+        or _ipq_clean_text(ipreg_conn.get('domain'), 80)
         or _ipq_clean_text(abuse.get('domain'), 80)
         or _ipq_clean_text((ipwhois.get('connection') or {}).get('domain') if isinstance(ipwhois.get('connection'), dict) else None, 80)
     )
-    extra = {}
+    rir_val = reg_meta.get('rir') or _ipq_clean_text(ipapi_is.get('rir'), 24)
+    sources_queried = sum(1 for k, v in intel.items() if k != 'reg_meta' and isinstance(v, dict) and bool(v))
+    cached_lq = [name for key, name in (('ipqs', 'IPQS'), ('fraudlabs', 'FraudLabsPro')) if (intel.get(key) or {}).get('_cached')]
+
+    extra = {'sources_queried': sources_queried}
     if tz:
         extra['timezone'] = tz
     if as_domain:
         extra['as_domain'] = as_domain
-    if reg_meta.get('rir'):
-        extra['rir'] = reg_meta['rir']
-    if isinstance(ipinfo.get('is_anycast'), bool):
-        extra['anycast'] = ipinfo['is_anycast']
+    if rir_val:
+        extra['rir'] = rir_val.upper()
+    if abuser_level:
+        extra['abuser_level'] = abuser_level
+    if isinstance(mm_traits.get('static_ip_score'), (int, float)):
+        extra['static_ip_score'] = round(float(mm_traits['static_ip_score']), 2)
+    if isinstance(ipinfo.get('is_anycast') or ipinfo.get('anycast'), bool):
+        extra['anycast'] = bool(ipinfo.get('is_anycast') if ipinfo.get('is_anycast') is not None else ipinfo.get('anycast'))
     elif isinstance(ipapi_is.get('is_anycast'), bool):
         extra['anycast'] = ipapi_is['is_anycast']
     if isinstance(abuse.get('totalReports'), int):
         extra['total_reports'] = abuse['totalReports']
+    if cached_lq:
+        extra['cached_low_quota'] = cached_lq
     if named_hits:
         extra['blacklist_hits'] = named_hits
 
@@ -3372,17 +4006,19 @@ def _collect_ip_quality(family, api_keys=None):
 
 
 class IpQualityRunner:
-    """Background dual-stack IP quality inspector (periodic + admin-triggered)."""
+    """Background dual-stack IP quality inspector (periodic + admin-triggered with watchdog)."""
     def __init__(self, url):
         self.enabled = url.startswith('https://') and sys.platform == 'linux'
         self._lock = threading.Lock()
         self._busy = False
+        self._busy_since = 0.0
+        self._run_gen = 0
         self._started_mono = time.monotonic()
         self._next_at = self._started_mono + IPQ_STARTUP_DELAY
         self._seeded_schedule = False
         self._last_trigger = 0
 
-    def _execute(self, url, token, api_keys):
+    def _execute(self, url, token, api_keys, quota_guard, force_refresh, maxmind_minfraud, gen):
         try:
             with _LowMemTaskGuard():
                 families = ['ipv4']
@@ -3390,7 +4026,13 @@ class IpQualityRunner:
                     families.append('ipv6')
                 for fam in families:
                     try:
-                        report = _collect_ip_quality(fam, api_keys=api_keys)
+                        report = _collect_ip_quality(
+                            fam,
+                            api_keys=api_keys,
+                            quota_guard=quota_guard,
+                            force_refresh=force_refresh,
+                            maxmind_minfraud=maxmind_minfraud,
+                        )
                         if not report:
                             continue
                         post(url, '/api/agent/ipquality', {'family': fam, 'report': report}, token=token)
@@ -3398,7 +4040,9 @@ class IpQualityRunner:
                         pass
         finally:
             with self._lock:
-                self._busy = False
+                if self._run_gen == gen:
+                    self._busy = False
+                    self._busy_since = 0.0
 
     def run_if_due(self, url, token, cfg):
         if not self.enabled or not isinstance(cfg, dict) or not cfg.get('enabled'):
@@ -3411,6 +4055,8 @@ class IpQualityRunner:
         if type(trigger_at) is not int:
             trigger_at = 0
         keys = cfg.get('keys') if isinstance(cfg.get('keys'), dict) else {}
+        quota_guard = bool(cfg.get('quota_guard', True))
+        maxmind_minfraud = bool(cfg.get('maxmind_minfraud', False))
         now_mono = time.monotonic()
         now_epoch = int(time.time())
         with self._lock:
@@ -3421,15 +4067,19 @@ class IpQualityRunner:
                     cfg.get('last_run_at', 0), cfg.get('stagger_sec', 0),
                 )
             triggered = trigger_at > self._last_trigger
-            if self._busy or (not triggered and (manual_only or now_mono < self._next_at)):
+            still_busy = self._busy and (now_mono - self._busy_since < 300.0)
+            if still_busy or (not triggered and (manual_only or now_mono < self._next_at)):
                 return
             if triggered:
                 self._last_trigger = trigger_at
             self._next_at = float('inf') if manual_only else (now_mono + interval)
+            self._run_gen += 1
+            gen = self._run_gen
             self._busy = True
+            self._busy_since = now_mono
         threading.Thread(
             target=self._execute,
-            args=(url, token, dict(keys)),
+            args=(url, token, dict(keys), quota_guard, bool(triggered), maxmind_minfraud, gen),
             name='pulse-ipquality',
             daemon=True,
         ).start()

@@ -1797,7 +1797,7 @@ class PulseServer(ThreadingHTTPServer):
             targets=[]
             any_lat_on = False
             speed_cfg={'enabled':False,'interval':scfg['interval'],'duration':SPEED_DURATION,'trigger_at':0,'last_run_at':node_last_runs['speedtest'],'stagger_sec':stagger_sec,'targets':[]}
-            ipq_cfg={'enabled':False,'interval':icfg['interval'],'trigger_at':0,'last_run_at':node_last_runs['ipquality'],'stagger_sec':stagger_sec,'keys':{}}
+            ipq_cfg={'enabled':False,'interval':icfg['interval'],'trigger_at':0,'last_run_at':node_last_runs['ipquality'],'stagger_sec':stagger_sec,'quota_guard':bool(icfg.get('quota_guard',True)),'maxmind_minfraud':bool(icfg.get('maxmind_minfraud',False)),'keys':{}}
             bench_cfg={'enabled':False,'interval':86400,'trigger_at':0,'last_run_at':node_last_runs['benchmark'],'stagger_sec':stagger_sec,'include_geekbench':False}
             bgp_cfg={'enabled':False,'interval':21600,'trigger_at':0,'last_run_at':node_last_runs['bgp'],'stagger_sec':stagger_sec}
             route_cfg={
@@ -1861,6 +1861,8 @@ class PulseServer(ThreadingHTTPServer):
                 'trigger_at': ipq_trigger_at if ipq_on else 0,
                 'last_run_at': node_last_runs['ipquality'],
                 'stagger_sec': stagger_sec,
+                'quota_guard': bool(icfg.get('quota_guard', True)),
+                'maxmind_minfraud': bool(icfg.get('maxmind_minfraud', False)),
                 'keys': ipq_keys,
             }
             bench_cfg={
@@ -2695,7 +2697,21 @@ def summarize_reports(rows):
         elif kind=='ipquality':
             info=data.get('info') or {}
             scores=data.get('scores') or {}
-            entry.setdefault('ipquality',{})[fam]={'asn':info.get('asn'),'country':info.get('country'),'registered_country':info.get('registered_country'),'ip_type':info.get('ip_type'),'source':data.get('source'),'score_count':sum(1 for v in scores.values() if v is not None),'measured_at':data.get('measured_at'),'collected_at':r['collected_at']}
+            assess=data.get('assessment') or {}
+            entry.setdefault('ipquality',{})[fam]={
+                'asn':info.get('asn'),
+                'country':info.get('country'),
+                'registered_country':info.get('registered_country'),
+                'ip_type':assess.get('ip_type') or info.get('ip_type'),
+                'is_dual_isp':bool(assess.get('is_dual_isp',False)),
+                'native_status':assess.get('native_status'),
+                'purity_score':assess.get('purity_score'),
+                'purity_grade':assess.get('grade'),
+                'source':data.get('source'),
+                'score_count':sum(1 for v in scores.values() if v is not None),
+                'measured_at':data.get('measured_at'),
+                'collected_at':r['collected_at'],
+            }
     return out
 
 ROUTE_CARRIERS: tuple[str, ...] = ('电信', '联通', '移动')

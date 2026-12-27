@@ -794,22 +794,35 @@ function matrix(ns) {
     section('IP 质量与流媒体解锁');
     const reports = ns.map((_, i) => report('ipquality', i));
     row('IP 类型与归属', (_, i) => {
-      const d = reports[i], info = d.info || d;
-      const native = info.country && info.registered_country && (
-        info.country === info.registered_country ? pill('原生 IP', 'is-ok') : pill('广播 IP', 'is-warn'));
-      const type = ctx.ipqTypeZh(info.ip_type || Object.values(d.usage_types || {})[0]);
-      return [native, type && pill(type), info.asn && `AS${esc(info.asn)}`, esc(info.country),
+      const d = reports[i], info = d.info || d, assess = d.assessment || {};
+      const nst = assess.native_status || (info.country && info.registered_country
+        ? (info.country === info.registered_country ? 'native' : 'broadcast') : '');
+      const native = nst === 'native' ? pill('原生 IP', 'is-ok')
+        : nst === 'broadcast' ? pill('广播 IP', 'is-warn')
+        : nst === 'divergent' ? pill('定位分歧', 'is-warn') : '';
+      const dual = assess.is_dual_isp ? pill('双 ISP', 'is-ok') : '';
+      const type = ctx.ipqTypeZh(assess.ip_type || info.ip_type || Object.values(d.usage_types || {})[0]);
+      return [native, dual, type && pill(type), info.asn && `AS${esc(info.asn)}`, esc(info.country),
         d.fallback && pill(d.fallback.toUpperCase())].filter(Boolean).join(' ');
     });
+    const usePurity = reports.some(d => typeof d.assessment?.purity_score === 'number');
     const risk = reports.map(d => {
+      const assess = d.assessment || {};
+      if (typeof assess.purity_score === 'number') {
+        const tone = assess.risk_level === 'high' ? 'is-bad' : assess.risk_level === 'mid' ? 'is-warn' : 'is-ok';
+        const badge = pill(assess.verdict || '极低风险', tone);
+        const med = typeof assess.risk_median === 'number' ? ` · 中位风险 ${fmt(assess.risk_median, 1)}` : '';
+        return {badge, text: `${badge} 纯净度 ${assess.purity_score}${med}`, rank: assess.purity_score};
+      }
       const scores = Object.values(d.scores || {}).map(ctx.ipqNormalizeScore).filter(Number.isFinite);
       if (!scores.length) return null;
       const high = Math.max(...scores);
+      const mean = scores.reduce((a, b) => a + b, 0) / scores.length;
       const badge = high <= 10 ? pill('极低风险', 'is-ok') : high <= 25 ? pill('低风险', 'is-ok')
         : high <= 60 ? pill('中等风险', 'is-warn') : pill('高风险', 'is-bad');
-      return {badge, mean: scores.reduce((a, b) => a + b, 0) / scores.length};
+      return {badge, text: `${badge} 均分 ${fmt(mean, 1)}`, rank: usePurity ? Math.max(0, 100 - mean) : mean};
     });
-    row('风控综合评估', (_, i) => risk[i] && `${risk[i].badge} 均分 ${fmt(risk[i].mean, 1)}`, 'min', (_, i) => risk[i]?.mean);
+    row('风控综合评估', (_, i) => risk[i]?.text, usePurity ? 'max' : 'min', (_, i) => risk[i]?.rank);
     row('DNSBL 黑名单', (_, i) => {
       const b = reports[i].dns_blacklist;
       if (!Number.isFinite(b?.Blacklisted)) return '';
@@ -821,7 +834,9 @@ function matrix(ns) {
     });
     const services = [
       ['TikTok'], ['DisneyPlus', 'Disney+'], ['Netflix'], ['YouTube'], ['AmazonPrimeVideo', 'Prime Video'],
-      ['Spotify'], ['Reddit'], ['ChatGPT'], ['Claude'], ['Gemini'], ['GoogleSearch', 'Google Search'],
+      ['Spotify'], ['Reddit'], ['ChatGPT'], ['Sora', 'Sora', true], ['Claude'], ['Gemini'],
+      ['Grok', 'Grok', true], ['Perplexity', 'Perplexity', true], ['Copilot', 'Copilot', true],
+      ['GoogleSearch', 'Google Search'],
     ];
     const local = new Map();
     for (const d of reports) {
@@ -833,7 +848,8 @@ function matrix(ns) {
       const badge = pill(label, {good:'is-ok', warn:'is-warn', bad:'is-bad'}[tone]);
       return [badge, v.country && `[${esc(v.country)}]`, esc(ctx.ipqMediaTypeZh(v.type))].filter(Boolean).join(' ');
     }
-    for (const [key, label = key] of services) {
+    for (const [key, label = key, optional = false] of services) {
+      if (optional && !reports.some(d => d.media?.[key]?.status)) continue;
       row(label, (_, i) => {
         const media = reports[i].media;
         return unlock(media?.[key] || (key === 'YouTube' && media?.Youtube));

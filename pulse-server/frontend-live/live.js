@@ -1731,19 +1731,19 @@ function ipqScoreGrade(pct){if(pct<=10)return ['极低','good'];if(pct<=25)retur
 function ipqTypeZh(t){
  if(!t)return '';
  const s=String(t).trim().toLowerCase();
- if(/hosting|datacenter|data center|server|dch|cdn|cloud/.test(s))return '机房';
- if(/isp|residential|fixed line|broadband|consumer/.test(s))return '家宽';
- if(/business|commercial|corporate|enterprise|company/.test(s))return '商宽';
- if(/mobile|cellular|wireless/.test(s))return '移动';
- if(/education|edu|university/.test(s))return '教育';
- if(/government|gov/.test(s))return '政务';
+ if(/^cdn$|content[_ ]delivery/.test(s))return 'CDN';
+ if(/hosting|datacenter|data center|server|dch|cloud|colocation/.test(s))return '机房';
+ if(/isp|residential|fixed line|broadband|consumer|ftth/.test(s))return '家宽';
+ if(/business|commercial|corporate|enterprise|company|banking|^com$|^org$/.test(s))return '商宽';
+ if(/mobile|cellular|wireless|^mob$/.test(s))return '移动';
+ if(/education|edu|university|college|school/.test(s))return '教育';
+ if(/government|gov|military/.test(s))return '政务';
  return String(t);
 }
 function ipqTypeTone(zh){
  if(zh==='家宽')return 'good';
  if(zh==='商宽')return 'warn';
- if(zh==='移动')return 'info';
- if(zh==='教育')return 'info';
+ if(zh==='移动'||zh==='CDN'||zh==='教育'||zh==='政务')return 'info';
  return 'neutral';
 }
 function ipqFlag(cc){
@@ -1755,6 +1755,8 @@ function ipqMediaDisplay(st){
  const s=String(st||'').trim();
  const low=s.toLowerCase();
  if(!s)return ['未知','neutral'];
+ if(/webonly|web_only|web only|仅网页/.test(low))return ['仅网页','warn'];
+ if(/apponly|app_only|app only|仅app/.test(low))return ['仅 App','warn'];
  if(/originalsonly|originals only|自制/.test(low))return ['仅自制','warn'];
  if(/nocaptcha|no captcha|无验证码/.test(low))return ['无验证码','good'];
  if(/captcha|验证码/.test(low))return ['需验证码','bad'];
@@ -1781,25 +1783,39 @@ function renderIpQualityView(items){
  const viewTabs=`<div class="seg tight" role="group" aria-label="视图模式"><button type="button" data-ipq-view="terminal" class="${reportState.ipqView==='terminal'?'on':''}">报告视图</button><button type="button" data-ipq-view="card" class="${reportState.ipqView==='card'?'on':''}">卡片视图</button></div>`;
  const switcher=`<div class="ipq-head-ctrls">${viewTabs}${reportFamilyTabs(items,'ipquality')}</div>`;
  if(!current)return card('IP 质量',`<div class="live-unavailable"><span>⌁</span><h3>${reportState.family.toUpperCase()} · 未采集</h3><p>暂未采集此节点的 ${reportState.family.toUpperCase()} 质量检测报告，等待定时自动更新。</p></div>`,switcher);
- const d=current.data||{}, info=d.info||{}, extra=d.extra||{};
+ const d=current.data||{}, info=d.info||{}, extra=d.extra||{}, assess=d.assessment||{};
  const scores=Object.entries(d.scores||{}).filter(([,v])=>v!==null&&v!==undefined);
  const nums=scores.map(([,v])=>ipqNormalizeScore(v)).filter(x=>x!==null);
- const avgScore=nums.length?Math.round(nums.reduce((a,b)=>a+b,0)/nums.length):null;
+ const avgScore=typeof assess.risk_mean==='number'?Math.round(assess.risk_mean):(nums.length?Math.round(nums.reduce((a,b)=>a+b,0)/nums.length):null);
+ const medianScore=typeof assess.risk_median==='number'?assess.risk_median:null;
+ const purityScore=typeof assess.purity_score==='number'?assess.purity_score:null;
+ const purityGrade=assess.grade||'';
  const maxScore=nums.length?Math.max(...nums):null;
- const verdict=maxScore===null?['低风险','low']:maxScore<=10?['极低风险','low']:maxScore<=25?['低风险','low']:maxScore<=60?['中等风险','mid']:['高风险','high'];
- const isNative=info.country&&info.registered_country?info.country===info.registered_country:null;
- const nativeTag=isNative===true?'<span class="ipq-pill good">原生 IP</span>':isNative===false?'<span class="ipq-pill warn">广播 IP</span>':'';
- const usageSummary=ipqTypeZh(info.ip_type||Object.values(d.usage_types||{})[0]||'');
- const metaRight=[usageSummary?`使用类型 ${usageSummary}`:'',info.registered_country?`注册国家 ${info.registered_country}`:(info.country?`定位国家 ${info.country}`:'')].filter(Boolean).join(' · ');
- const srcLabel=d.source==='PulseAgent'?'自动检测':'IPQuality 导入';
- const factorDefs=[['Proxy','代理'],['Tor','Tor'],['VPN','VPN'],['Server','数据中心'],['Abuser','滥用'],['Robot','机器人']];
+ const verdict=(assess.verdict&&assess.risk_level)
+  ?[assess.verdict,assess.risk_level]
+  :(maxScore===null?['低风险','low']:maxScore<=10?['极低风险','low']:maxScore<=25?['低风险','low']:maxScore<=60?['中等风险','mid']:['高风险','high']);
+ const nativeStatus=assess.native_status||(info.country&&info.registered_country?(info.country===info.registered_country?'native':'broadcast'):'unknown');
+ const nativeDetail=assess.native_detail||'';
+ const isDualIsp=Boolean(assess.is_dual_isp);
+ const nativeTag=nativeStatus==='native'?'<span class="ipq-pill good">原生 IP</span>':nativeStatus==='broadcast'?'<span class="ipq-pill warn">广播 IP</span>':nativeStatus==='divergent'?'<span class="ipq-pill warn">定位分歧</span>':'';
+ const dualCardTag=isDualIsp?'<span class="ipq-pill dual" title="Usage Type 与 Company Type 双重运营商住宅固网认证">双 ISP</span>':'';
+ const dualTermTag=isDualIsp?' <span class="ipqt-badge dual" title="Usage Type 与 Company Type 双重运营商住宅固网认证">双 ISP</span>':'';
+ const usageSummary=ipqTypeZh(assess.ip_type||info.ip_type||Object.values(d.usage_types||{})[0]||'');
+ const voteNote=(assess.usage_total>=2&&assess.usage_votes)?`${assess.usage_votes}/${assess.usage_total} 库共识`:'';
+ const metaRight=[usageSummary?`使用类型 ${usageSummary}${voteNote?` (${voteNote})`:''}`:'',nativeDetail||(info.registered_country?`注册国家 ${info.registered_country}`:(info.country?`定位国家 ${info.country}`:''))].filter(Boolean).join(' · ');
+ const srcCount=assess.sources_count||extra.sources_queried||0;
+ const srcLabel=(d.source==='PulseAgent'?'自动检测':'IPQuality 导入')+(srcCount?` · ${srcCount} 库联合仲裁`:'');
+ const factorDefs=[['Proxy','代理'],['Tor','Tor'],['VPN','VPN'],['Server','数据中心'],['Abuser','滥用'],['Threat','威胁'],['Robot','机器人']];
  const factors=d.factors||{};
  const factorProviders=[...new Set([...Object.keys(factors.CountryCode||{}),...factorDefs.flatMap(([k])=>Object.keys(factors[k]||{}))])];
+ const checksList=Array.isArray(assess.checks)?assess.checks.filter(c=>c&&c.answered>0):[];
  const mediaOrder=[
   ['TikTok','TikTok'],['DisneyPlus','Disney+'],['Netflix','Netflix'],
   ['YouTube','YouTube'],['Youtube','YouTube'],['AmazonPrimeVideo','Prime Video'],
-  ['Reddit','Reddit'],['ChatGPT','ChatGPT'],['Claude','Claude'],
-  ['Gemini','Gemini'],['GoogleSearch','Google Search'],['Spotify','Spotify'],
+  ['Spotify','Spotify'],['Reddit','Reddit'],
+  ['ChatGPT','ChatGPT'],['Sora','Sora'],['Claude','Claude'],
+  ['Gemini','Gemini'],['Grok','Grok'],['Perplexity','Perplexity'],
+  ['Copilot','Copilot'],['GoogleSearch','Google Search'],
  ];
  const seenMedia=new Set(), mediaRows=[];
  const rawMedia=d.media||{};
@@ -1817,6 +1833,8 @@ function renderIpQualityView(items){
  const platRows=platOrder.filter(([k])=>platRaw[k]).map(([k,label])=>[label,platRaw[k]]);
  const mailRaw=d.mail||{}, bl=d.dns_blacklist||{};
  const p25=mailRaw.Port25;
+ const mxOrder=[['Gmail','Gmail'],['Outlook','Outlook'],['Apple','iCloud'],['Yahoo','Yahoo'],['ProtonMail','Proton'],['QQ','QQ']];
+ const mxEntries=mxOrder.filter(([k])=>typeof mailRaw[k]==='boolean').map(([k,lb])=>[lb,mailRaw[k]]);
  const hasBl=bl.Total!==undefined&&bl.Total!==null;
  const blListed=Number(bl.Blacklisted||0);
  const blTotal=Number(bl.Total||0);
@@ -1830,29 +1848,36 @@ function renderIpQualityView(items){
  if(reportState.ipqView==='terminal'){
   const nf=rawMedia.Netflix;
   const nfBadge=nf?`${ipqFlag(nf.country||info.country)}<span class="ipqt-cc">[${liveEsc(nf.country||info.country||'—')}]</span> <span class="ipqt-badge ${ipqMediaDisplay(nf.status)[1]}">${liveEsc(ipqMediaDisplay(nf.status)[0])}</span>`:'<span class="ipqt-dim">—</span>';
-  const nativeBadge=isNative===true?'<span class="ipqt-badge good">原生 IP</span>':isNative===false?'<span class="ipqt-badge bad">广播 IP</span>':'<span class="ipqt-dim">—</span>';
+  const nativeBadge=nativeStatus==='native'?'<span class="ipqt-badge good">原生 IP</span>':nativeStatus==='broadcast'?'<span class="ipqt-badge bad">广播 IP</span>':nativeStatus==='divergent'?'<span class="ipqt-badge warn">定位分歧</span>':'<span class="ipqt-dim">—</span>';
   const blPct=blTotal>0?Math.min(100,Math.round((blListed/blTotal)*100)):0;
   const blBarSvg=`<svg class="ipqt-bl-svg" viewBox="0 0 100 7" preserveAspectRatio="none" aria-hidden="true"><rect class="ipqt-bl-ok" width="100" height="7" rx="3.5"/>${blPct>0?`<rect class="ipqt-bl-hit" width="${Math.max(4,blPct)}" height="7" rx="3.5"/>`:''}</svg>`;
   const blTagsHtml=blHits.length?`<div class="ipqt-bl-tags">${blHits.map(h=>`<span class="ipqt-bl-chip ${h.listed?'hit':'clean'}">${liveEsc(h.name)}</span>`).join('')}</div>`:'';
+  const mxTagsHtml=mxEntries.length?`<div class="ipqt-mx-row">${mxEntries.map(([lb,ok])=>`<span class="ipqt-bl-chip ${ok?'clean':'muted'}">${liveEsc(lb)} ${ok?'✓':'✕'}</span>`).join('')}</div>`:'';
+  const checksHtml=checksList.length?`<div class="ipqt-checks">${checksList.map(c=>{
+   const cls=c.level==='hit'?'hit':c.level==='notice'?'notice':'pass';
+   const sub=c.level==='hit'?`${c.hit_count}/${c.answered} 确认`:c.level==='notice'?`${c.hit_count}/${c.answered} 留意`:`0/${c.answered}`;
+   return `<span class="ipqt-chk-chip ${cls}"><em>${liveEsc(c.label)}</em><b>${liveEsc(sub)}</b></span>`;
+  }).join('')}</div>`:'';
   const tCell=val=>{const zh=ipqTypeZh(val);return zh?`<span class="ipqt-type-tag ${ipqTypeTone(zh)}">${liveEsc(zh)}</span>`:'<span class="ipqt-dim">—</span>';};
   const termTypeHtml=typeProviders.length?`<div class="ipqt-sec"><div class="ipqt-sec-h">三、IP 类型统计</div><div class="live-scroll"><table class="ipqt-tbl"><thead><tr><th>数据源</th>${typeProviders.map(p=>`<th>${liveEsc(p)}</th>`).join('')}</tr></thead><tbody><tr><td>使用类型</td>${typeProviders.map(p=>`<td>${tCell(d.usage_types?.[p])}</td>`).join('')}</tr><tr><td>公司类型</td>${typeProviders.map(p=>`<td>${tCell(d.company_types?.[p])}</td>`).join('')}</tr></tbody></table></div></div>`:'';
-  const termScoresHtml=scores.length?`<div class="ipqt-sec"><div class="ipqt-sec-h">四、风控评分</div><div class="ipqt-score-list">${scores.map(([k,v])=>{
+  const termScoresHtml=(scores.length||checksHtml)?`<div class="ipqt-sec"><div class="ipqt-sec-h">四、多源风控评分与共识核验</div>${checksHtml}${scores.length?`<div class="ipqt-score-list">${scores.map(([k,v])=>{
    const pct=ipqNormalizeScore(v)??0;
    const [gLabel,gTone]=ipqScoreGrade(pct);
    const barW=Math.max(2,Math.min(100,Math.round(pct)));
    const fgCls=pct>60?'high':pct>25?'mid':'low';
    return `<div class="ipqt-score-row"><span class="ipqt-score-k">${liveEsc(k)}</span><div class="ipq-bar ipqt-bar"><svg class="ipq-sbar" viewBox="0 0 100 7" preserveAspectRatio="none" aria-hidden="true"><rect class="ipqt-sbar-bg" width="100" height="7" rx="3.5"/><rect class="ipqt-sbar-fg ${fgCls}" width="${barW}" height="7" rx="3.5"/></svg></div><span class="ipqt-score-v ${gTone}">${liveEsc(String(v.value)+(v.unit||''))} <em>${gLabel}</em></span></div>`;
-  }).join('')}</div></div>`:'';
-  const termFactorHtml=factorProviders.length?`<div class="ipqt-sec"><div class="ipqt-sec-h">五、风控因子</div><div class="live-scroll"><table class="ipq-matrix ipqt-tbl"><thead><tr><th>库</th>${factorProviders.map(p=>`<th>${liveEsc(p)}</th>`).join('')}</tr></thead><tbody><tr><td>地区</td>${factorProviders.map(p=>{const cc=factors.CountryCode?.[p]||geoMap[p]?.country;return `<td>${cc?`<span class="ipqt-cc">[${liveEsc(cc)}]</span>`:'<span class="ipqt-dim">—</span>'}</td>`;}).join('')}</tr>${factorDefs.map(([k,label])=>`<tr><td>${label}</td>${factorProviders.map(p=>{const v=factors[k]?.[p];return `<td>${v===true?'<span class="ipqt-yes">是</span>':v===false?'<span class="ipqt-no">否</span>':'<span class="ipqt-dim">—</span>'}</td>`;}).join('')}</tr>`).join('')}</tbody></table></div></div>`:'';
-  const termMediaHtml=(mediaRows.length||localEntries.length||platRows.length)?`<div class="ipqt-sec"><div class="ipqt-sec-h">六、流媒体解锁与平台地区识别</div><div class="ipqt-media-grid">${mediaRows.map(([label,v])=>{const [stText,tone]=ipqMediaDisplay(v?.status);const tp=ipqMediaTypeZh(v?.type);return `<div class="ipqt-kv"><span>${liveEsc(label)}</span><div><span class="ipqt-badge ${tone}">${liveEsc(stText)}</span>${v?.country?` <span class="ipqt-cc">${liveEsc(v.country)}</span>`:''}${tp?` <em class="ipqt-dim">${liveEsc(tp)}</em>`:''}</div></div>`;}).join('')}${localEntries.map(([k,v])=>{const [stText,tone]=ipqMediaDisplay(v.status);return `<div class="ipqt-kv"><span>${liveEsc(v.name||k)}</span><div><span class="ipqt-badge ${tone}">${liveEsc(stText)}</span>${v.country?` <span class="ipqt-cc">${liveEsc(v.country)}</span>`:''}</div></div>`;}).join('')}</div>${platRows.length?`<div class="ipqt-plat-row">${platRows.map(([label,val])=>`<span class="ipqt-plat-chip"><em>${liveEsc(label)}</em><b>${liveEsc(val)}</b></span>`).join('')}</div>`:''}</div>`:'';
-  const termGeoHtml=geoEntries.length?`<div class="ipqt-sec"><div class="ipqt-sec-h">七、IP 地理归属</div><div class="ipqt-media-grid">${geoEntries.map(([prov,g])=>`<div class="ipqt-kv"><span>${liveEsc(prov)}</span><div class="ipqt-geo-v">${ipqFlag(g.country)}<strong>${liveEsc(g.city||g.country||'—')}</strong></div></div>`).join('')}</div></div>`:'';
-  const topLeft=`<div class="ipqt-col"><div class="ipqt-sec-h">一、基础信息</div><div class="ipqt-kv"><span>自治系统号</span><strong class="ipqt-accent">${info.asn?'AS'+liveEsc(info.asn):'—'}</strong></div><div class="ipqt-kv"><span>组织</span><strong>${liveEsc(info.organization||'—')}</strong></div><div class="ipqt-kv"><span>定位地区</span><div class="ipqt-geo-v">${ipqFlag(info.country)}<strong>${liveEsc([info.country?`[${info.country}]`:'',info.city||''].filter(Boolean).join(' ')||'—')}</strong></div></div><div class="ipqt-kv"><span>注册国家</span><div class="ipqt-geo-v">${ipqFlag(info.registered_country)}<strong>${liveEsc(info.registered_country?`[${info.registered_country}]`:'—')}</strong></div></div><div class="ipqt-kv"><span>时区</span><strong>${liveEsc(extra.timezone||'—')}</strong></div><div class="ipqt-kv"><span>IP 类型</span><div>${nativeBadge}${usageSummary?` <span class="ipqt-type-tag ${ipqTypeTone(usageSummary)}">${liveEsc(usageSummary)}</span>`:''}</div></div><div class="ipqt-kv"><span>综合评估</span><div><span class="ipqt-badge ${verdict[1]==='low'?'good':verdict[1]==='mid'?'warn':'bad'}">${verdict[0]}</span>${nums.length?` <em class="ipqt-dim">${nums.length} 库均分 ${avgScore}</em>`:''}</div></div></div>`;
-  const topRight=`<div class="ipqt-col"><div class="ipqt-sec-h">二、附加信息</div><div class="ipqt-kv"><span>Netflix 地区</span><div class="ipqt-geo-v">${nfBadge}</div></div><div class="ipqt-kv"><span>AS 域名</span><strong>${liveEsc(extra.as_domain||'—')}</strong></div><div class="ipqt-kv"><span>注册机构</span><strong>${liveEsc(extra.rir||'—')}</strong></div><div class="ipqt-kv"><span>Anycast</span><strong>${extra.anycast===true?'是':extra.anycast===false?'否':'—'}</strong></div><div class="ipqt-kv"><span>TCP 25 邮件</span><div>${p25===true?'<span class="ipqt-badge good">开放</span>':p25===false?'<span class="ipqt-badge neutral">阻断</span>':'<span class="ipqt-dim">未知</span>'}</div></div><div class="ipqt-kv"><span>黑名单状态</span><div class="ipqt-bl-stat">${hasBl?`${blBarSvg}<strong class="${blListed>0?'ipqt-yes':'ipqt-no'}">${blListed}/${blTotal}</strong>`:'<span class="ipqt-dim">未检测</span>'}</div></div>${extra.total_reports!==undefined?`<div class="ipqt-kv"><span>Abuse 举报数</span><strong>${liveEsc(extra.total_reports)}</strong></div>`:''}${blTagsHtml?`<div class="ipqt-bl-wrap"><span class="ipqt-dim">权威黑名单</span>${blTagsHtml}</div>`:''}</div>`;
-  return `<section class="card live-card ipq-card ipq-term-wrap"><div class="card-h"><div><h3>IP 质量</h3><div class="live-bgp-sub">更新于 ${liveEsc(ipqTimeShort(d.measured_at||current.collected_at))} · ${srcLabel}</div></div><div class="right">${switcher}</div></div><div class="ipqt-shell"><div class="ipqt-topbar"><span class="ipqt-dots"><i class="d-r"></i><i class="d-y"></i><i class="d-g"></i></span><span class="ipqt-title">IP 质量体检报告 · ${info.asn?'AS'+liveEsc(info.asn):'NODE'} · ${current.family.toUpperCase()}</span><span class="ipqt-ver">${liveEsc(d.version||'PulseAgent')}</span></div><div class="ipqt-body"><div class="ipqt-top2">${topLeft}${topRight}</div>${termTypeHtml}${termScoresHtml}${termFactorHtml}${termMediaHtml}${termGeoHtml}<div class="ipqt-foot">报告时间：${liveEsc(ipqTimeShort(d.measured_at||current.collected_at))} · 节点公网 IP 已脱敏隐藏</div></div></div></section>`;
+  }).join('')}</div>`:''}</div>`:'';
+  const termFactorHtml=factorProviders.length?`<div class="ipqt-sec"><div class="ipqt-sec-h">五、风控因子矩阵</div><div class="live-scroll"><table class="ipq-matrix ipqt-tbl"><thead><tr><th>库</th>${factorProviders.map(p=>`<th>${liveEsc(p)}</th>`).join('')}</tr></thead><tbody><tr><td>地区</td>${factorProviders.map(p=>{const cc=factors.CountryCode?.[p]||geoMap[p]?.country;return `<td>${cc?`<span class="ipqt-cc">[${liveEsc(cc)}]</span>`:'<span class="ipqt-dim">—</span>'}</td>`;}).join('')}</tr>${factorDefs.map(([k,label])=>`<tr><td>${label}</td>${factorProviders.map(p=>{const v=factors[k]?.[p];return `<td>${v===true?'<span class="ipqt-yes">是</span>':v===false?'<span class="ipqt-no">否</span>':'<span class="ipqt-dim">—</span>'}</td>`;}).join('')}</tr>`).join('')}</tbody></table></div></div>`:'';
+  const termMediaHtml=(mediaRows.length||localEntries.length||platRows.length)?`<div class="ipqt-sec"><div class="ipqt-sec-h">六、流媒体与 AI 解锁及平台地区识别</div><div class="ipqt-media-grid">${mediaRows.map(([label,v])=>{const [stText,tone]=ipqMediaDisplay(v?.status);const tp=ipqMediaTypeZh(v?.type);return `<div class="ipqt-kv"><span>${liveEsc(label)}</span><div><span class="ipqt-badge ${tone}">${liveEsc(stText)}</span>${v?.country?` <span class="ipqt-cc">${liveEsc(v.country)}</span>`:''}${tp?` <em class="ipqt-dim">${liveEsc(tp)}</em>`:''}</div></div>`;}).join('')}${localEntries.map(([k,v])=>{const [stText,tone]=ipqMediaDisplay(v.status);return `<div class="ipqt-kv"><span>${liveEsc(v.name||k)}</span><div><span class="ipqt-badge ${tone}">${liveEsc(stText)}</span>${v.country?` <span class="ipqt-cc">${liveEsc(v.country)}</span>`:''}</div></div>`;}).join('')}</div>${platRows.length?`<div class="ipqt-plat-row">${platRows.map(([label,val])=>`<span class="ipqt-plat-chip"><em>${liveEsc(label)}</em><b>${liveEsc(val)}</b></span>`).join('')}</div>`:''}</div>`:'';
+  const termGeoHtml=geoEntries.length?`<div class="ipqt-sec"><div class="ipqt-sec-h">七、IP 地理归属（${geoEntries.length} 库对比）</div><div class="ipqt-media-grid">${geoEntries.map(([prov,g])=>`<div class="ipqt-kv"><span>${liveEsc(prov)}</span><div class="ipqt-geo-v">${ipqFlag(g.country)}<strong>${liveEsc([g.country?`[${g.country}]`:'',g.city||''].filter(Boolean).join(' ')||'—')}</strong></div></div>`).join('')}</div></div>`:'';
+  const verdictMeta=purityScore!==null?`纯净度 ${purityScore}/100 (${liveEsc(purityGrade)})${medianScore!==null?` · 中位风险 ${medianScore}`:''}`:(nums.length?`${nums.length} 库均分 ${avgScore}`:'');
+  const topLeft=`<div class="ipqt-col"><div class="ipqt-sec-h">一、基础信息</div><div class="ipqt-kv"><span>自治系统号</span><strong class="ipqt-accent">${info.asn?'AS'+liveEsc(info.asn):'—'}</strong></div><div class="ipqt-kv"><span>组织</span><strong>${liveEsc(info.organization||'—')}</strong></div><div class="ipqt-kv"><span>定位地区</span><div class="ipqt-geo-v">${ipqFlag(info.country)}<strong>${liveEsc([info.country?`[${info.country}]`:'',info.city||''].filter(Boolean).join(' ')||'—')}</strong></div></div><div class="ipqt-kv"><span>注册国家</span><div class="ipqt-geo-v">${ipqFlag(info.registered_country)}<strong>${liveEsc(info.registered_country?`[${info.registered_country}]`:'—')}</strong></div></div>${nativeDetail?`<div class="ipqt-kv"><span>原生核验</span><strong class="ipqt-dim">${liveEsc(nativeDetail)}</strong></div>`:''}<div class="ipqt-kv"><span>时区</span><strong>${liveEsc(extra.timezone||'—')}</strong></div><div class="ipqt-kv"><span>IP 类型</span><div>${nativeBadge}${dualTermTag}${usageSummary?` <span class="ipqt-type-tag ${ipqTypeTone(usageSummary)}">${liveEsc(usageSummary)}</span>`:''}${voteNote?` <em class="ipqt-dim">${liveEsc(voteNote)}</em>`:''}</div></div><div class="ipqt-kv"><span>综合评估</span><div><span class="ipqt-badge ${verdict[1]==='low'?'good':verdict[1]==='mid'?'warn':'bad'}">${liveEsc(verdict[0])}</span>${verdictMeta?` <em class="ipqt-dim">${verdictMeta}</em>`:''}</div></div></div>`;
+  const topRight=`<div class="ipqt-col"><div class="ipqt-sec-h">二、附加信息与邮局信誉</div><div class="ipqt-kv"><span>Netflix 地区</span><div class="ipqt-geo-v">${nfBadge}</div></div><div class="ipqt-kv"><span>AS 域名</span><strong>${liveEsc(extra.as_domain||'—')}</strong></div><div class="ipqt-kv"><span>注册机构</span><strong>${liveEsc(extra.rir||'—')}</strong></div><div class="ipqt-kv"><span>Anycast</span><strong>${extra.anycast===true?'是':extra.anycast===false?'否':'—'}</strong></div><div class="ipqt-kv"><span>TCP 25 邮件</span><div>${p25===true?'<span class="ipqt-badge good">开放</span>':p25===false?'<span class="ipqt-badge neutral">阻断</span>':'<span class="ipqt-dim">未知</span>'}</div></div>${mxTagsHtml?`<div class="ipqt-bl-wrap"><span class="ipqt-dim">收件商 25 端口实测</span>${mxTagsHtml}</div>`:''}<div class="ipqt-kv"><span>黑名单状态</span><div class="ipqt-bl-stat">${hasBl?`${blBarSvg}<strong class="${blListed>0?'ipqt-yes':'ipqt-no'}">${blListed}/${blTotal}</strong>`:'<span class="ipqt-dim">未检测</span>'}</div></div>${extra.total_reports!==undefined?`<div class="ipqt-kv"><span>Abuse 举报数</span><strong>${liveEsc(extra.total_reports)}</strong></div>`:''}${blTagsHtml?`<div class="ipqt-bl-wrap"><span class="ipqt-dim">权威黑名单</span>${blTagsHtml}</div>`:''}</div>`;
+  return `<section class="card live-card ipq-card ipq-term-wrap"><div class="card-h"><div><h3>IP 质量</h3><div class="live-bgp-sub">更新于 ${liveEsc(ipqTimeShort(d.measured_at||current.collected_at))} · ${liveEsc(srcLabel)}</div></div><div class="right">${switcher}</div></div><div class="ipqt-shell"><div class="ipqt-topbar"><span class="ipqt-dots"><i class="d-r"></i><i class="d-y"></i><i class="d-g"></i></span><span class="ipqt-title">IP 质量体检报告 · ${info.asn?'AS'+liveEsc(info.asn):'NODE'} · ${current.family.toUpperCase()}</span><span class="ipqt-ver">${liveEsc(d.version||'PulseAgent')}</span></div><div class="ipqt-body"><div class="ipqt-top2">${topLeft}${topRight}</div>${termTypeHtml}${termScoresHtml}${termFactorHtml}${termMediaHtml}${termGeoHtml}<div class="ipqt-foot">报告时间：${liveEsc(ipqTimeShort(d.measured_at||current.collected_at))} · 节点公网 IP 已脱敏隐藏</div></div></div></section>`;
  }
 
  /* 浅色分节卡片视图 */
- const basicHtml=`<div class="ipq-sec"><div class="ipq-sec-t">基础信息</div><div class="ipq-kv2"><div class="ipq-kv-row"><span>ASN</span><strong>${info.asn?'AS'+liveEsc(info.asn):'—'}</strong></div><div class="ipq-kv-row"><span>组织</span><strong>${liveEsc(info.organization||'—')}</strong></div></div></div>`;
+ const basicHtml=`<div class="ipq-sec"><div class="ipq-sec-t">基础信息</div><div class="ipq-kv2"><div class="ipq-kv-row"><span>ASN</span><strong>${info.asn?'AS'+liveEsc(info.asn):'—'}</strong></div><div class="ipq-kv-row"><span>组织</span><strong>${liveEsc(info.organization||'—')}</strong></div>${extra.rir?`<div class="ipq-kv-row"><span>注册机构</span><strong>${liveEsc(extra.rir)}</strong></div>`:''}${extra.as_domain?`<div class="ipq-kv-row"><span>AS 域名</span><strong>${liveEsc(extra.as_domain)}</strong></div>`:''}</div></div>`;
  const mediaHtml=mediaRows.length?`<div class="ipq-sec"><div class="ipq-sec-t">流媒体与 AI 解锁</div><div class="ipq-pair-grid">${mediaRows.map(([label,v])=>{
   const [stText,tone]=ipqMediaDisplay(v?.status);
   const cc=v?.country?`<span class="ipq-cc">${liveEsc(v.country)}</span>`:'';
@@ -1865,26 +1890,34 @@ function renderIpQualityView(items){
   const cc=v.country?`<span class="ipq-cc">${liveEsc(v.country)}</span>`:'';
   return `<div class="ipq-pair-row"><span class="ipq-pair-k">${liveEsc(v.name||k)}</span><span class="ipq-pair-v"><span class="ipq-pill ${tone}">${liveEsc(stText)}</span>${cc}</span></div>`;
  }).join('')}</div></div>`:'';
- const scoresHtml=scores.length?`<div class="ipq-sec"><div class="ipq-sec-t">风控评分</div><div class="ipq-score-grid">${scores.map(([k,v])=>{
+ const cardChecksHtml=checksList.length?`<div class="ipq-checks">${checksList.map(c=>{
+  const tone=c.level==='hit'?'bad':c.level==='notice'?'warn':'good';
+  const sub=c.level==='hit'?`${c.hit_count}/${c.answered} 确认`:c.level==='notice'?`${c.hit_count}/${c.answered} 留意`:`0/${c.answered}`;
+  return `<span class="ipq-pill ${tone}">${liveEsc(c.label)} · ${liveEsc(sub)}</span>`;
+ }).join('')}</div>`:'';
+ const scoresHtml=(scores.length||cardChecksHtml)?`<div class="ipq-sec"><div class="ipq-sec-t">多源风控评分与共识核验</div>${cardChecksHtml}${scores.length?`<div class="ipq-score-grid">${scores.map(([k,v])=>{
   const pct=ipqNormalizeScore(v)??0;
   const [gLabel,gTone]=ipqScoreGrade(pct);
   const barW=Math.max(2,Math.min(100,Math.round(pct)));
   const fgCls=pct>60?'high':pct>25?'mid':'low';
   return `<div class="ipq-score-row"><span class="ipq-score-name">${liveEsc(k)}</span><div class="ipq-bar"><svg class="ipq-sbar" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="ipq-sbar-bg" width="100" height="6" rx="3"/><rect class="ipq-sbar-fg ${fgCls}" width="${barW}" height="6" rx="3"/></svg></div><span class="ipq-pill ${gTone}">${gLabel}</span><span class="ipq-score-val">${liveEsc(String(v.value)+(v.unit||''))}</span></div>`;
- }).join('')}</div></div>`:'';
+ }).join('')}</div>`:''}</div>`:'';
  const matrixHtml=factorProviders.length?`<div class="ipq-sec"><div class="ipq-sec-t">风控因子</div><div class="live-scroll"><table class="ipq-matrix"><thead><tr><th></th>${factorProviders.map(p=>`<th>${liveEsc(p)}</th>`).join('')}</tr></thead><tbody>${factorDefs.map(([k,label])=>`<tr><td>${label}</td>${factorProviders.map(p=>{
   const v=factors[k]?.[p];
   return `<td>${v===true?'<span class="ipq-sq flag" title="已标记" aria-label="已标记"></span>':v===false?'<span class="ipq-sq safe" title="未标记" aria-label="未标记"></span>':'<span class="ipq-sq na" title="无数据" aria-label="无数据"></span>'}</td>`;
  }).join('')}</tr>`).join('')}</tbody></table></div><div class="ipq-legend"><span><i class="ipq-sq flag"></i>标记</span><span><i class="ipq-sq safe"></i>未标记</span><span><i class="ipq-sq na"></i>无数据</span></div></div>`:'';
  const platHtml=platRows.length?`<div class="ipq-sec"><div class="ipq-sec-t">平台地区识别</div><div class="ipq-pair-grid">${platRows.map(([label,val])=>`<div class="ipq-pair-row"><span class="ipq-pair-k">${liveEsc(label)}</span><span class="ipq-pair-v ipq-mono">${liveEsc(val)}</span></div>`).join('')}</div></div>`:'';
  const p25Html=p25===true?'<span class="ipq-pill good">开放</span>':p25===false?'<span class="ipq-pill neutral">阻断</span>':'<span class="ipq-subnote">未知</span>';
+ const mxCardHtml=mxEntries.length?`<div class="ipq-mx-row">${mxEntries.map(([lb,ok])=>`<span class="ipq-pill ${ok?'good':'neutral'}">${liveEsc(lb)} ${ok?'✓':'✕'}</span>`).join('')}</div>`:'';
  const blHtml=hasBl?`<span class="ipq-pill ${blListed>0?'bad':'good'}">${blListed>0?`黑名单 ${blListed}`:'洁净 0'}</span><span class="ipq-subnote">总数 ${liveEsc(blTotal)} · 正常 ${liveEsc(blClean)}</span>`:'<span class="ipq-subnote">未检测</span>';
- const mailHtml=(p25!==undefined||hasBl)?`<div class="ipq-sec"><div class="ipq-sec-t">邮件能力</div><div class="ipq-pair-grid"><div class="ipq-pair-row"><span class="ipq-pair-k">TCP 25</span><span class="ipq-pair-v">${p25Html}</span></div><div class="ipq-pair-row"><span class="ipq-pair-k">DNSBL</span><span class="ipq-pair-v">${blHtml}</span></div></div></div>`:'';
+ const mailHtml=(p25!==undefined||hasBl)?`<div class="ipq-sec"><div class="ipq-sec-t">邮件能力</div><div class="ipq-pair-grid"><div class="ipq-pair-row"><span class="ipq-pair-k">TCP 25</span><span class="ipq-pair-v">${p25Html}</span></div><div class="ipq-pair-row"><span class="ipq-pair-k">DNSBL</span><span class="ipq-pair-v">${blHtml}</span></div></div>${mxCardHtml}</div>`:'';
  const typeCell=val=>{const zh=ipqTypeZh(val);return zh?`<span class="ipq-pill ${ipqTypeTone(zh)}">${liveEsc(zh)}</span>`:'<span class="ipq-subnote">—</span>';};
  const typeHtml=typeProviders.length?`<div class="ipq-sec"><div class="ipq-sec-t">IP 类型属性</div><div class="live-scroll"><table class="ipq-matrix"><thead><tr><th></th>${typeProviders.map(p=>`<th>${liveEsc(p)}</th>`).join('')}</tr></thead><tbody><tr><td>使用类型</td>${typeProviders.map(p=>`<td>${typeCell(d.usage_types?.[p])}</td>`).join('')}</tr><tr><td>公司类型</td>${typeProviders.map(p=>`<td>${typeCell(d.company_types?.[p])}</td>`).join('')}</tr></tbody></table></div></div>`:'';
- const geoHtml=geoEntries.length?`<div class="ipq-sec"><div class="ipq-sec-t">IP 地理归属</div><div class="ipq-pair-grid">${geoEntries.map(([prov,g])=>`<div class="ipq-pair-row"><span class="ipq-pair-k">${liveEsc(prov)}</span><span class="ipq-pair-v">${ipqFlag(g.country)}<span class="ipq-geo-txt">${liveEsc(g.city||g.country||'—')}</span></span></div>`).join('')}</div></div>`:'';
- const scoreSub=nums.length?`${nums.length} 家数据库 · 综合评分 ${avgScore}`:'多源安全巡检 · 暂无数值评分';
- return `<section class="card live-card ipq-card"><div class="card-h"><div><h3>IP 质量</h3><div class="live-bgp-sub">更新于 ${liveEsc(ipqTimeShort(d.measured_at||current.collected_at))} · ${srcLabel}</div></div><div class="right">${switcher}</div></div><div class="ipq-banner ${verdict[1]}"><div class="ipq-verdict ${verdict[1]}"><strong>${verdict[0]}</strong><span>${liveEsc(scoreSub)}</span></div><div class="ipq-banner-r"><div class="ipq-tags">${nativeTag}<span class="ipq-pill neutral">${current.family.toUpperCase()}</span></div>${metaRight?`<div class="ipq-banner-meta">${liveEsc(metaRight)}</div>`:''}</div></div>${basicHtml}${mediaHtml}${localHtml}${scoresHtml}${matrixHtml}${platHtml}${mailHtml}${typeHtml}${geoHtml}</section>`;
+ const geoHtml=geoEntries.length?`<div class="ipq-sec"><div class="ipq-sec-t">IP 地理归属（${geoEntries.length} 库对比）</div><div class="ipq-pair-grid">${geoEntries.map(([prov,g])=>`<div class="ipq-pair-row"><span class="ipq-pair-k">${liveEsc(prov)}</span><span class="ipq-pair-v">${ipqFlag(g.country)}<span class="ipq-geo-txt">${liveEsc([g.country?`[${g.country}]`:'',g.city||''].filter(Boolean).join(' ')||'—')}</span></span></div>`).join('')}</div></div>`:'';
+ const scoreSub=purityScore!==null
+  ?`纯净度 ${purityScore} / 100 (${purityGrade})${medianScore!==null?` · 中位风险 ${medianScore}`:''}${srcCount?` · ${srcCount} 家数据库仲裁`:''}`
+  :(nums.length?`${nums.length} 家数据库 · 均分 ${avgScore}`:'多源安全巡检 · 暂无数值评分');
+ return `<section class="card live-card ipq-card"><div class="card-h"><div><h3>IP 质量</h3><div class="live-bgp-sub">更新于 ${liveEsc(ipqTimeShort(d.measured_at||current.collected_at))} · ${liveEsc(srcLabel)}</div></div><div class="right">${switcher}</div></div><div class="ipq-banner ${verdict[1]}"><div class="ipq-verdict ${verdict[1]}"><strong>${liveEsc(verdict[0])}</strong><span>${liveEsc(scoreSub)}</span></div><div class="ipq-banner-r"><div class="ipq-tags">${nativeTag}${dualCardTag}${usageSummary?`<span class="ipq-pill ${ipqTypeTone(usageSummary)}">${liveEsc(usageSummary)}</span>`:''}<span class="ipq-pill neutral">${current.family.toUpperCase()}</span></div>${metaRight?`<div class="ipq-banner-meta">${liveEsc(metaRight)}</div>`:''}</div></div>${basicHtml}${mediaHtml}${localHtml}${scoresHtml}${matrixHtml}${platHtml}${mailHtml}${typeHtml}${geoHtml}</section>`;
 }
 function benchFmtNum(v, dec=0){
  if(typeof v!=='number'||!Number.isFinite(v))return '—';

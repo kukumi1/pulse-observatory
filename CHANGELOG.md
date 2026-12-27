@@ -2,6 +2,16 @@
 
 All notable changes to **Pulse Observatory (心率跳动)** are documented in this file.
 
+## [1.4.0] - 2026-12-27
+
+### Added
+- **13-Source Multi-Database IP Intelligence & Batch Key Importer (`agent.py` · Agent `v2.14.0`, `ipquality_source.py`, `admin.*`)**: Expanded IP quality intelligence beyond `AbuseIPDB`, `IP2Location`, and `ipapi.is` to support **10 optional API key slots** across `IPQS`, `ProxyCheck` (`vpn=3&risk=2`), `IPRegistry` (dual `connection` + `company` classification), `FraudLabs Pro`, `IPinfo Token`, and `MaxMind` (`Account ID` + `License Key`, defaulting strictly to the free **GeoLite2 Web Service** without billing charges, with an opt-in `minFraud` toggle that automatically falls back to GeoLite2 on `402/403`), plus a one-click **Batch Paste Key Importer** in **Quality Checks → IP Quality** and a **72-hour unchanged-IP cache guard** protecting tight-quota keys (`IPQS` / `FraudLabs Pro`) during periodic scans while forcing live refresh on manual triggers.
+- **Dual-ISP Certification, 3-Tier Native/Broadcast Proof & 100-Point Consensus Purity Engine (`compute_ipq_assessment`)**: Cross-validates `Usage Type` and `Company Type` votes across `ipapi.is`, `IPRegistry`, `IPinfo`, and `IP2Location` to badge true **`双 ISP` (Dual-ISP)** residential networks; fuses `MaxMind registered_country`, finest-granularity `RIPEstat/RDAP` allocation country, and 13-provider geolocation consensus for accurate **`原生 IP` / `广播 IP`** attribution; computes a **0–100 Purity Score** using median risk scores and multi-source corroboration deductions (treating isolated single-provider hits as light notices so single-database false positives never misclassify clean nodes as high risk).
+- **Expanded 7-Platform AI Matrix, Spotify & 6-Provider Mail / 16-DNSBL Diagnostics**: Upgraded `ChatGPT` to dual Web + Mobile API unlock detection (`解锁` / `仅网页` / `仅 App` / `被拦截`); added **`Sora`**, **`Grok`**, **`Perplexity`**, **`Copilot`**, and **`Spotify`** probes alongside EU cookie-wall bypass headers for `YouTube`, `Gemini`, `Google Play`, and `Google Search`, official JSON endpoints for `Bahamut` and `KKTV`, and regional streaming services (`U-NEXT`, `Now E`, `CATCHPLAY+`, `friDay`, `Crunchyroll`, `DAZN`); expanded outbound TCP `25` checks to 6 major mail providers (`Gmail`, `Outlook`, `Apple iCloud`, `Yahoo`, `ProtonMail`, `QQ`) and 16 named authoritative DNSBLs with backup DNS failover across both public views and multi-machine comparison.
+
+### Fixed
+- **Pure-IPv6 Node Intelligence Transport, `ipapi.is` String-Truthy Flags & Non-Blocking Executor Cleanup**: Switched external intelligence API transport in `_ipq_collect_intel` from hardcoded `AF_INET` to dual-stack `AF_UNSPEC` so pure-IPv6 nodes query all intelligence providers reliably; fixed `ipapi.is` string/object truthy flags (e.g., named VPN/datacenter strings) being dropped by strict `bool` checks and `ProxyCheck` `Business` networks being misflagged as datacenter servers; migrated all IP quality thread pools to non-blocking `_shutdown_pool_nowait` with a 300-second runner watchdog.
+
 ## [1.3.5] - 2026-12-23
 
 ### Fixed

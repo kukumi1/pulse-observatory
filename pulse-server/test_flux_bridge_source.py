@@ -25,6 +25,7 @@ from typing import Callable, cast
 from unittest.mock import patch
 from urllib.parse import parse_qs, quote, urlsplit
 
+import agent
 import server
 from traffic_ledger import TEST_KEYS
 from flux_bridge import FluxBridgeClient, FluxBridgeError, reconcile_flux_links
@@ -851,10 +852,10 @@ class FluxBridgeTests(unittest.TestCase):
             self.assertIn('agent_upgrade', hb_old)
             self.assertNotIn('forward_enroll', hb_old)
 
-            # Upgraded 2.13.0 agent heartbeat immediately receives forward_enroll
+            # Upgraded latest agent heartbeat immediately receives forward_enroll
             hb_new = self.agent_post(
                 '/api/agent/heartbeat',
-                {'hostname': 'miaomiao-2', 'os': 'Debian 13', 'agent_version': '2.13.0', 'uptime_seconds': 123},
+                {'hostname': 'miaomiao-2', 'os': 'Debian 13', 'agent_version': agent.VERSION, 'uptime_seconds': 123},
                 bearer=atok,
             )
             self.assertNotIn('agent_upgrade', hb_new)

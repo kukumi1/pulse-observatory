@@ -5494,28 +5494,115 @@ $('report-form').addEventListener('submit',e=>{e.preventDefault();const id=repor
   });
 });
 
+const IPQ_KEY_META = {
+  abuseipdb: '免费 1,000 次/天',
+  ip2location: '免费 30,000 次/月',
+  ipapi_is: '免费 1,000 次/天',
+  ipqs: '免费 35 次/天 · 受保护',
+  proxycheck: '免费 1,000 次/天',
+  ipregistry: '免费 100,000 次额度',
+  fraudlabs: '免费 500 次/月 · 受保护',
+  ipinfo: '免费 50,000 次/月 · 可选',
+  maxmind_account_id: '免费 GeoLite2 账号 ID',
+  maxmind_license_key: '免费 GeoLite2 1,000 次/天',
+};
+const IPQ_KEY_IDS = Object.keys(IPQ_KEY_META);
+
 function applyIpqConfigData(cfg){
   const sel=$('ipq-cfg-interval');
-  if(sel&&typeof cfg.interval==='number')sel.value=String(cfg.interval);
-  const quotas={abuseipdb:'免费 1,000 次/天',ip2location:'免费 30,000 次/月',ipapi_is:'免费 1,000 次/天'};
-  for(const k of ['abuseipdb','ip2location','ipapi_is']){
+  if(sel&&typeof cfg.interval==='number'){
+    sel.value=String(cfg.interval);
+    sel.dispatchEvent(new Event('psel:sync'));
+  }
+  const qg=$('ipq-cfg-quota-guard');
+  if(qg)qg.checked=cfg.quota_guard!==false;
+  const mf=$('ipq-cfg-minfraud');
+  if(mf)mf.checked=Boolean(cfg.maxmind_minfraud);
+  let configuredCount=0;
+  for(const k of IPQ_KEY_IDS){
     const info=cfg.keys?.[k]||{};
+    if(info.configured)configuredCount++;
     const st=$('ipq-st-'+k);
-    if(st)st.textContent=info.configured?`（已配置 ${info.preview}）`:`（未配置 · ${quotas[k]}）`;
+    if(st)st.textContent=info.configured?`（已配置 ${info.preview}）`:`（未配置 · ${IPQ_KEY_META[k]}）`;
     const inp=$('ipq-key-'+k);
     if(inp)inp.value='';
   }
+  const hint=$('ipq-cfg-hint');
+  if(hint){
+    hint.textContent=configuredCount>0
+      ?`已配置 ${configuredCount} / ${IPQ_KEY_IDS.length} 项数据源密钥（叠加免 Key 公开源共最多 13 库联合仲裁）。Key 仅保存于管理站并经 HTTPS 下发至受管 Agent，永不暴露给前台。`
+      :'可选填入免费 Key（不填也可用免 Key 公开源运行）。Key 仅存储于管理站并通过 HTTPS 心跳下发至受管 Agent，永不暴露给前台浏览器。';
+  }
+}
+function extractIpqKeyValue(rawVal){
+  const v=String(rawVal||'').trim();
+  if(!v)return '';
+  if(/^https?:\/\//i.test(v)){
+    try{
+      const u=new URL(v);
+      const qk=u.searchParams.get('key')||u.searchParams.get('token')||u.searchParams.get('apiKey');
+      if(qk)return qk.trim();
+      const ipqsMatch=u.pathname.match(/\/api\/json\/ip\/([^/]+)\//i);
+      if(ipqsMatch)return decodeURIComponent(ipqsMatch[1]).trim();
+    }catch{}
+  }
+  return v;
+}
+function parseBulkIpqKeys(text){
+  const out={};
+  let pendingField='';
+  const lines=String(text||'').replace(/^\uFEFF/,'').split(/\r?\n/);
+  const matchName=rawName=>{
+    const n=rawName.toLowerCase().trim();
+    if(n==='account id'||n==='maxmind account id'||n==='maxmind_account_id')return 'maxmind_account_id';
+    if(n==='license key'||n==='maxmind license key'||n==='maxmind_license_key')return 'maxmind_license_key';
+    if(n.startsWith('ipqs')||n.includes('ipqualityscore'))return 'ipqs';
+    if(n.startsWith('proxycheck'))return 'proxycheck';
+    if(n.startsWith('ipapi.is')||n==='ipapi_is'||n==='ipapiis')return 'ipapi_is';
+    if(n.startsWith('abuseipdb'))return 'abuseipdb';
+    if(n.startsWith('ipregistry'))return 'ipregistry';
+    if(n.startsWith('ip2location'))return 'ip2location';
+    if(n.startsWith('fraudlabs'))return 'fraudlabs';
+    if(n.startsWith('ipinfo'))return 'ipinfo';
+    return '';
+  };
+  for(const rawLine of lines){
+    const line=rawLine.trim();
+    if(!line||line.startsWith('#'))continue;
+    const standalone=matchName(line);
+    if((standalone==='maxmind_account_id'||standalone==='maxmind_license_key')&&!/[=:]/.test(line)){
+      pendingField=standalone;
+      continue;
+    }
+    if(pendingField){
+      const val=extractIpqKeyValue(line);
+      if(val&&val.length<=160)out[pendingField]=val;
+      pendingField='';
+      continue;
+    }
+    const sepIdx=line.indexOf('=')>=0?line.indexOf('='):line.indexOf(':');
+    if(sepIdx<=0)continue;
+    const keyId=matchName(line.slice(0,sepIdx));
+    if(!keyId)continue;
+    const val=extractIpqKeyValue(line.slice(sepIdx+1));
+    if(val&&val.length<=160)out[keyId]=val;
+  }
+  return out;
 }
 async function saveIpqConfig(triggerAll, btn, clearKeys=[]){
   await busy(btn,async()=>{
     const interval=Number($('ipq-cfg-interval')?.value??86400);
+    const quota_guard=$('ipq-cfg-quota-guard')?$('ipq-cfg-quota-guard').checked:true;
+    const maxmind_minfraud=$('ipq-cfg-minfraud')?$('ipq-cfg-minfraud').checked:false;
     const keys={};
-    for(const k of ['abuseipdb','ip2location','ipapi_is']){
+    for(const k of IPQ_KEY_IDS){
       const v=($('ipq-key-'+k)?.value||'').trim();
       if(v)keys[k]=v;
     }
-    const res=await api('/api/admin/ipquality/config',{body:{interval,enabled:true,keys,clear_keys:clearKeys,trigger_all:triggerAll}});
+    const res=await api('/api/admin/ipquality/config',{body:{interval,enabled:true,quota_guard,maxmind_minfraud,keys,clear_keys:clearKeys,trigger_all:triggerAll}});
     if(res.config)applyIpqConfigData(res.config);
+    const bulkHint=$('ipq-bulk-hint');
+    if(bulkHint)bulkHint.textContent='';
     tell(triggerAll?`IP 质量配置已保存，并向 ${res.triggered||0} 台节点下发立即检测。`:'IP 质量检测配置已保存。');
   });
 }
@@ -5525,6 +5612,32 @@ document.querySelectorAll('[data-clear-ipq-key]').forEach(btn=>btn.addEventListe
   const k=btn.dataset.clearIpqKey;
   if(k)saveIpqConfig(false,btn,[k]);
 }));
+function toggleIpqBulkBox(forceOpen){
+  const box=$('ipq-bulk-box'), btn=$('ipq-bulk-toggle');
+  if(!box||!btn)return;
+  const openNow=typeof forceOpen==='boolean'?forceOpen:box.hidden;
+  box.hidden=!openNow;
+  btn.setAttribute('aria-expanded',String(openNow));
+  if(openNow)$('ipq-bulk-text')?.focus();
+}
+$('ipq-bulk-toggle')?.addEventListener('click',()=>toggleIpqBulkBox());
+$('ipq-bulk-close')?.addEventListener('click',()=>toggleIpqBulkBox(false));
+$('ipq-bulk-parse')?.addEventListener('click',()=>{
+  const raw=$('ipq-bulk-text')?.value||'';
+  const parsed=parseBulkIpqKeys(raw);
+  const ids=Object.keys(parsed);
+  const hint=$('ipq-bulk-hint');
+  if(!ids.length){
+    if(hint)hint.textContent='未识别到有效密钥行，请按「名称 = Key」或 Account ID / License Key 格式粘贴。';
+    return;
+  }
+  for(const k of ids){
+    const inp=$('ipq-key-'+k);
+    if(inp)inp.value=parsed[k];
+  }
+  if($('ipq-bulk-text'))$('ipq-bulk-text').value='';
+  if(hint)hint.textContent=`已自动填入 ${ids.length} 项密钥，请点击右上角「保存 Key」或「保存并立即检测」落盘生效。`;
+});
 
 const speedCfgState={provinces:[],carriers:['电信','联通','移动'],selected:new Set(),max:18,interval:86400,enabled:true};
 function applySpeedConfigData(res){

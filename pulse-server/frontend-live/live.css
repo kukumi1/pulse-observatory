@@ -290,7 +290,10 @@
 .ipq-pill.warn{background:#fef4dc;color:#99610f;border-color:#f1da9f}
 .ipq-pill.bad{background:#fceae8;color:#b8382e;border-color:#f2c9c4}
 .ipq-pill.info{background:#eaf3fe;color:#1d5fa8;border-color:#c6ddf8}
+.ipq-pill.dual{background:linear-gradient(135deg,#dffaf0,#d7f3fc);color:#096c52;border-color:#7ad8be}
 .ipq-pill.neutral{background:#eef3f1;color:#4a655b;border-color:#d8e3de}
+.ipq-checks,.ipq-mx-row{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.ipq-mx-row{margin:10px 0 0}
 .ipq-sec{margin-top:16px;padding-top:14px;border-top:1px solid #edf2ef}
 .ipq-sec-t{font-size:12px;font-weight:700;color:#627b73;margin:0 0 10px;letter-spacing:.02em}
 .ipq-kv2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 28px}
@@ -355,7 +358,17 @@
 .ipqt-badge.good{background:#113a2d;color:#4ade80;border:1px solid #1e6b4e}
 .ipqt-badge.warn{background:#3d2f12;color:#fbbf24;border:1px solid #755618}
 .ipqt-badge.bad{background:#42181c;color:#f87171;border:1px solid #7f2930}
+.ipqt-badge.dual{background:linear-gradient(135deg,#0d3d33,#103547);color:#5eead4;border:1px solid #2dd4bf}
 .ipqt-badge.neutral{background:#1d2836;color:#9eb3c8;border:1px solid #304256}
+.ipqt-checks,.ipqt-mx-row{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.ipqt-mx-row{margin:0}
+.ipqt-chk-chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:5px;font:600 11px var(--mono);border:1px solid #1e3b33;background:#0f2420;color:#6ee7b7}
+.ipqt-chk-chip em{font-style:normal;color:#8eb0a4}
+.ipqt-chk-chip.notice{border-color:#6e5017;background:#2b2110;color:#fcd34d}
+.ipqt-chk-chip.notice em{color:#d5b471}
+.ipqt-chk-chip.hit{border-color:#822931;background:#35151a;color:#fca5a5}
+.ipqt-chk-chip.hit em{color:#e09399}
+.ipqt-bl-chip.muted{border-color:#263647;color:#748ba3;background:#111a24}
 .ipqt-type-tag{display:inline-flex;align-items:center;justify-content:center;min-width:44px;padding:2px 8px;border-radius:5px;font-size:11px;font-weight:700}
 .ipqt-type-tag.good{background:#157a4c;color:#ecfdf5}
 .ipqt-type-tag.warn{background:#b47616;color:#fffbeb}
@@ -1212,7 +1225,9 @@
 :root[data-theme="dark"] .ipq-banner{background:rgba(16,185,129,.12);border-color:rgba(52,211,153,.3);color:#d7efe4}
 :root[data-theme="dark"] .ipq-banner.mid{background:rgba(245,158,11,.13);border-color:rgba(251,191,36,.32);color:#fde68a}
 :root[data-theme="dark"] .ipq-banner.high{background:rgba(244,63,94,.14);border-color:rgba(251,113,133,.34);color:#fecdd3}
-:root[data-theme="dark"] .ipq-sq.flag,:root[data-theme="dark"] .ipq-sq.na,:root[data-theme="dark"] .ipq-flag-code{background:#1b2522;border-color:#2a3833;color:#9eb3aa}
+:root[data-theme="dark"] .ipq-sq.flag{background:#e04f42}
+:root[data-theme="dark"] .ipq-sq.na,:root[data-theme="dark"] .ipq-flag-code{background:#1b2522;border-color:#2a3833;color:#9eb3aa}
+:root[data-theme="dark"] .ipq-pill.dual{background:rgba(20,184,166,.2);border-color:rgba(45,212,191,.45);color:#5eead4}
 :root[data-theme="dark"] .load-mini{background:#151e1b;border-color:#24332e}
 :root[data-theme="dark"] .load-mini.tone-blue{border-color:rgba(96,165,250,.28)}
 :root[data-theme="dark"] .load-mini.tone-violet{border-color:rgba(167,139,250,.28)}
