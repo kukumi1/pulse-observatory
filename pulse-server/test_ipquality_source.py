@@ -59,7 +59,7 @@ class TestQuality(unittest.TestCase):
                 'City': {'Name': 'El Segundo'},
                 'Type': 'Hosting',
             },
-            'Type': {'Usage': {'IPinfo': 'Hosting', 'ProxyCheck': 'Hosting'}, 'Company': {'IPinfo': 'ISP'}},
+            'Type': {'Usage': {'IPinfo': 'Hosting', 'ProxyCheck': 'Hosting', 'IPQS': 'Premium required.'}, 'Company': {'IPinfo': 'ISP'}},
             'Score': {'SCAMALYTICS': 0, 'ProxyCheck': 12},
             'Factor': {
                 'Proxy': {'IPinfo': False, 'SCAMALYTICS': False},
@@ -100,6 +100,7 @@ class TestQuality(unittest.TestCase):
         self.assertEqual(norm['platform_regions']['NetflixCDN'], '洛杉矶 LAX')
         self.assertNotIn('Bing', norm['platform_regions'])
         self.assertEqual(norm['geo_sources']['IPinfo'], {'country': 'US', 'city': 'El Segundo'})
+        self.assertNotIn('IPQS', norm['usage_types'])
         self.assertIsNone(norm['geo_sources']['IP2LOCATION']['city'])
         self.assertNotIn('1.2.3.4', blob)
         self.assertNotIn('evil.example', blob)
@@ -126,6 +127,8 @@ class TestQuality(unittest.TestCase):
         )
         self.assertEqual(agent._ipq_norm_type('datacenter'), 'Hosting')
         self.assertEqual(agent._ipq_norm_type('Fixed Line ISP'), 'ISP')
+        self.assertIsNone(agent._ipq_norm_type('Premium required.'))
+        self.assertIsNone(agent._ipq_norm_type('Data unavailable'))
         self.assertIsNone(agent._ipq_clean_text('192.0.2.1'))
         self.assertIsNone(agent._ipq_clean_text('2001:db8::1'))
         # DNS A-record parser distinguishes 127.0.0.2 (listed) from 127.255.255.254 (rate-limited)

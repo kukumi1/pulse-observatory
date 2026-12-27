@@ -34,7 +34,7 @@ import urllib.parse
 import urllib.request
 import warnings
 
-VERSION = "2.14.0"
+VERSION = "2.14.1"
 INTERVAL = 1
 RETRY_MIN_DELAY = 2
 PROBE_INTERVAL = 300
@@ -2411,7 +2411,9 @@ def _ipq_norm_type(val):
     if not isinstance(val, str):
         return None
     s = re.sub(r'\s+', ' ', val).strip().lower()
-    if not s or s in ('null', 'unknown', 'n/a', 'none'):
+    if not s or s in ('null', 'unknown', 'n/a', 'none', '-'):
+        return None
+    if any(k in s for k in ('premium', 'required', 'upgrade', 'unavailable', 'not available', 'quota', 'limit exceeded', 'error', 'invalid', 'reserved')):
         return None
     exact = {
         'isp': 'ISP', 'isp/mob': 'ISP', 'residential': 'ISP', 'fixed line isp': 'ISP',

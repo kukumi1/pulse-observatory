@@ -263,6 +263,20 @@ def canonical_ip_type(val):
     return None
 
 
+def _type_label(v):
+    """Sanitize a provider usage/company type and drop tier/placeholder errors such as 'Premium required.'."""
+    ct = canonical_ip_type(v)
+    if ct:
+        return ct
+    raw = label(v, 32)
+    if not raw:
+        return None
+    low = raw.lower()
+    if any(k in low for k in ('premium', 'required', 'upgrade', 'unavailable', 'not available', 'quota', 'limit', 'error', 'invalid', 'reserved')):
+        return None
+    return raw
+
+
 def _canon_provider(name):
     """Deduplicate case/alias variants of the same intelligence database."""
     if not isinstance(name, str):
@@ -787,8 +801,8 @@ def normalize_ipquality(report, family):
     }
     geo_sources = _normalize_geo_sources(report.get('Geo'), factor_norm.get('CountryCode'))
     scores_norm = allowed(obj(report.get('Score')), PROVIDERS, score)
-    usage_norm = allowed(obj(typ.get('Usage')), PROVIDERS, label)
-    company_norm = allowed(obj(typ.get('Company')), PROVIDERS, label)
+    usage_norm = {k: v for k, v in allowed(obj(typ.get('Usage')), PROVIDERS, _type_label).items() if v}
+    company_norm = {k: v for k, v in allowed(obj(typ.get('Company')), PROVIDERS, _type_label).items() if v}
     media_norm = {
         k: {
             'status': label(v.get('Status'), 24),

@@ -2,6 +2,14 @@
 
 All notable changes to **Pulse Observatory (心率跳动)** are documented in this file.
 
+## [1.4.1] - 2026-12-27
+
+### Changed
+- **Compact Centered Terminal Report & Modern Purity Dashboard Card View (`live.js`, `live.css`)**: Tightened the IP quality **Report View** (`.ipqt-shell`) to a centered `820px` high-density terminal layout with fixed-width left-aligned key-value columns, slim `5px` score bars, and 3-column grids for streaming/AI unlocks and 13-source geolocation comparisons; redesigned the **Card View** with a 3-column hero purity card featuring a strict-CSP zero-inline-style SVG semicircular gauge, Dual-ISP & Native/Broadcast summary tiles, a consensus checks strip, a unified multi-database detection matrix table, and modern light/dark-themed unlock & mail/DNSBL cards.
+
+### Fixed
+- **Placeholder IP Type Sanitization (`agent.py` · Agent `v2.14.1`, `ipquality_source.py`, `live.js`)**: Filtered tier-error placeholder values such as `Premium required.` (returned by free-tier `IPQS` `connection_type`) across agent collection, server normalization, and frontend rendering so invalid plan messages never render as red type badges.
+
 ## [1.4.0] - 2026-12-27
 
 ### Added
