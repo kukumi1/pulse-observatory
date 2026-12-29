@@ -15,6 +15,20 @@ import urllib.parse
 import urllib.request
 from collections import defaultdict
 from http.client import HTTPException
+from pathlib import Path
+from typing import Any
+
+LEGACY_FLUX_ALERTS_DISABLED_PAYLOAD: dict[str, object] = {
+    'events': {
+        'node_offline': False,
+        'route_down': False,
+        'quota': False,
+        'expiry': False,
+        'daily': False,
+    },
+    'daily_hour': 9,
+    'excluded_nodes': {'node_offline': []},
+}
 
 
 class FluxBridgeError(Exception):
@@ -255,18 +269,15 @@ class FluxBridgeClient:
     def install_realm(self, flux_node_id: int) -> dict:
         return self._mutate('POST', f'/nodes/{flux_node_id}/install-realm', timeout=45.0)
 
-    def get_alerts(self) -> dict:
-        return self._request('GET', '/alerts')
-
-    def save_alerts(self, settings: dict) -> dict:
-        return self._mutate('PUT', '/alerts', settings)
-
-    def test_alert(self) -> dict:
-        return self._mutate('POST', '/alerts/test', timeout=15.0)
-
-    def sync_telegram(self, bot_token: str, chat_id: int) -> dict:
-        return self._mutate('POST', '/alerts/sync-telegram',
-                            {'bot_token': bot_token, 'chat_id': chat_id}, timeout=15.0)
+    def disable_legacy_alerts(self) -> bool:
+        """Force-disable all legacy forwarder notification events over the bridge."""
+        if not self.enabled:
+            return False
+        try:
+            self._mutate('PUT', '/alerts', LEGACY_FLUX_ALERTS_DISABLED_PAYLOAD, timeout=3.0)
+            return True
+        except FluxBridgeError:
+            return False
 
     def list_audit(self, limit: int = 200) -> list[dict]:
         result = self._request_raw('GET', f'/audit?limit={int(limit)}')
@@ -422,3 +433,69 @@ def reconcile_flux_links(conn: sqlite3.Connection, flux_nodes: list[dict], *,
 def build_unified_install_command(flux_cmd: str, pulse_cmd: str) -> str:
     """Start Pulse only after the forwarding installer reports success."""
     return f'{flux_cmd.strip()} && {pulse_cmd.strip()}'
+
+
+def purge_legacy_flux_telegram(
+    db_path: Path | str | None = None,
+    *,
+    forwarder_db: Path | str | None = None,
+) -> dict[str, bool]:
+    """Remove retired FluxLite Telegram credentials and silence legacy alerts in fluxlite.db."""
+    result = {'found': False, 'telegram_cleared': False, 'alerts_disabled': False}
+    cand: Path | None = None
+    if forwarder_db:
+        cand = Path(forwarder_db)
+    else:
+        explicit = os.environ.get('PULSE_FORWARDER_DB', '').strip()
+        if explicit:
+            cand = Path(explicit)
+        elif db_path:
+            raw_db = str(db_path).strip()
+            if raw_db and raw_db != ':memory:':
+                cand = Path(raw_db).parent / 'forwarder' / 'fluxlite.db'
+    if cand is None:
+        return result
+    try:
+        if not cand.is_file() or cand.is_symlink():
+            return result
+    except OSError:
+        return result
+    result['found'] = True
+    payload = json.dumps(LEGACY_FLUX_ALERTS_DISABLED_PAYLOAD, ensure_ascii=False, separators=(',', ':'))
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(str(cand), timeout=3.0, isolation_level=None)
+        conn.execute('BEGIN IMMEDIATE')
+        tables = {
+            str(row[0])
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if 'telegram_integration' in tables:
+            cur = conn.execute('DELETE FROM telegram_integration')
+            result['telegram_cleared'] = (cur.rowcount or 0) > 0
+        if 'settings' in tables:
+            cols = {
+                str(row[1])
+                for row in conn.execute('PRAGMA table_info(settings)').fetchall()
+            }
+            if {'key', 'value'}.issubset(cols):
+                conn.execute(
+                    "INSERT INTO settings(key, value) VALUES('alerts', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (payload,),
+                )
+                result['alerts_disabled'] = True
+        conn.execute('COMMIT')
+    except (sqlite3.Error, OSError):
+        if conn is not None:
+            try:
+                conn.execute('ROLLBACK')
+            except sqlite3.Error:
+                pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+    return result

@@ -246,13 +246,20 @@ class SinglePortFluxProxyTests(unittest.TestCase):
             self.assertEqual(data['prefix'], '/fl')
             self.assertEqual(len(cookies), 2)
 
-        for compat in ('/sub/tok123', '/api/enroll/key?token=abc', '/api/agent/binary?arch=amd64', '/telegram/'):
+        for compat in ('/sub/tok123', '/api/enroll/key?token=abc', '/api/agent/binary?arch=amd64'):
             resp = self._raw_http('GET', compat)
             data = json.loads(resp.read().decode())
             resp._test_conn.close()  # type: ignore[attr-defined]
             self.assertEqual(resp.status, 200)
             self.assertEqual(data['path'], compat)
             self.assertEqual(data['embed'], '')
+
+        # Retired FluxLite /telegram* paths must no longer proxy to the forwarder.
+        for retired in ('/telegram', '/telegram/', '/api/telegram/status'):
+            resp = self._raw_http('GET', retired)
+            resp.read()
+            resp._test_conn.close()  # type: ignore[attr-defined]
+            self.assertEqual(resp.status, 404, retired)
 
         # Pulse's own /enroll.sh and /api/agent/enroll must still be served by Pulse!
         enr = self._raw_http('GET', '/enroll.sh')

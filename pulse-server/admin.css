@@ -1097,14 +1097,29 @@ a{color:inherit}h1,h2,h3,p{margin:0}h1{font-size:clamp(22px,2.4vw,28px);font-wei
 .sys-view{gap:16px}
 .sys-card .head-actions{align-items:center}
 .sys-card .panel-toggle-btn{margin-left:auto}
-#flux-alert-settings{display:grid;gap:14px}
-#flux-alert-settings .sys-subpanel>.blk-sw{justify-self:start}
-#flux-alert-settings .blk-sw input{flex:none}
-#flux-alert-settings .muted,#flux-alert-settings .blk-sw{overflow-wrap:anywhere}
-#flux-alert-sync-btn{white-space:normal}
-.flux-exclusions{font-size:12.5px}
-.flux-exclusions summary{color:var(--accent-dark);cursor:pointer;font-weight:650}
-.flux-exclusions .sys-rules-checks{max-height:180px;overflow:auto;margin-top:10px}
+.alert-rules-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.alert-rules-head strong{font-size:13px;font-weight:700;color:var(--text)}
+.alert-rules-list{display:grid;gap:8px}
+.alert-rule-item{border:1px solid #e2e9e5;border-radius:11px;background:#fff;padding:10px 12px;display:grid;gap:10px;transition:border-color .15s,opacity .15s}
+.alert-rule-item.is-muted{opacity:.68}
+.alert-rule-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.alert-rule-row>.blk-sw{margin:0}
+.alert-rule-scope-ctrl{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto}
+.alert-scope-summary{font-size:11.5px;white-space:nowrap}
+.badge.alert-scope-warn{background:rgba(245,158,11,.14);color:#b45309;border-color:rgba(245,158,11,.3)}
+.alert-scope-seg{display:inline-flex;align-items:center;padding:2px;border-radius:9px;border:1px solid #dce5e0;background:#f3f7f5;gap:2px}
+.alert-scope-btn{appearance:none;border:0;background:transparent;color:#4f625a;font-size:12px;font-weight:600;padding:4px 9px;border-radius:7px;cursor:pointer;line-height:1.25;transition:background .15s,color .15s}
+.alert-scope-btn:hover{color:#173228;background:rgba(16,152,104,.08)}
+.alert-scope-btn.is-on{background:#109868;color:#fff}
+.alert-scope-drawer{padding-top:10px;border-top:1px dashed #dde7e2;display:grid;gap:10px}
+.alert-scope-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.alert-scope-desc{font-size:12px;margin:0}
+.alert-scope-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.alert-scope-search{width:190px;max-width:100%;height:30px;padding:0 10px;border:1px solid #d5e0da;border-radius:8px;background:#fff;color:var(--text);font-size:12px}
+.alert-scope-grid{display:flex;flex-wrap:wrap;gap:8px;max-height:190px;overflow:auto;padding:2px 0}
+.alert-scope-chip{max-width:100%}
+.alert-scope-chip input{flex:none}
+.alert-scope-meta{font-size:11px;color:var(--muted);padding-left:2px}
 #flux-audit-panel .table-wrap{max-height:480px}
 #flux-audit-panel th{position:sticky;top:0}
 #flux-audit-panel .audit-act-pill{white-space:nowrap}
@@ -1127,7 +1142,7 @@ a{color:inherit}h1,h2,h3,p{margin:0}h1{font-size:clamp(22px,2.4vw,28px);font-wei
 .sys-inline-field{min-width:140px}
 .sys-policy-btns{display:flex;align-items:center;gap:8px;margin-left:auto;flex-wrap:wrap}
 .sys-file-code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;font-weight:620;color:#1c4738}
-@media (max-width:960px){.sys-cfg-grid,.sys-thresholds{grid-template-columns:1fr}.sys-policy-btns{margin-left:0}}
+@media (max-width:960px){.sys-cfg-grid,.sys-thresholds{grid-template-columns:1fr}.sys-policy-btns{margin-left:0}.alert-rule-scope-ctrl{margin-left:0}}
 :root[data-theme="dark"] .tbl-check{background:#121917;border-color:#3a4b44}
 :root[data-theme="dark"] .tbl-check.is-checked,:root[data-theme="dark"] .tbl-check.is-mixed{background:#10b981;border-color:#10b981}
 :root[data-theme="dark"] #node-rows tr.is-picked td{background:rgba(16,185,129,.1)}
@@ -1144,6 +1159,14 @@ a{color:inherit}h1,h2,h3,p{margin:0}h1{font-size:clamp(22px,2.4vw,28px);font-wei
 :root[data-theme="dark"] .upgrade-target-pill small{color:#92a39b}
 :root[data-theme="dark"] .upgrade-target-pill.is-outdated{background:rgba(245,158,11,.12);border-color:rgba(251,191,36,.34)}
 :root[data-theme="dark"] .sys-subpanel,:root[data-theme="dark"] .sys-rules-bar,:root[data-theme="dark"] .sys-backup-policy{background:#151d1a;border-color:#25312d}
+:root[data-theme="dark"] .alert-rule-item{background:#111816;border-color:#24312c}
+:root[data-theme="dark"] .alert-scope-seg{background:#18221f;border-color:#2a3833}
+:root[data-theme="dark"] .alert-scope-btn{color:#9ab0a7}
+:root[data-theme="dark"] .alert-scope-btn:hover{color:#e6f2ed;background:rgba(16,185,129,.14)}
+:root[data-theme="dark"] .alert-scope-btn.is-on{background:#10b981;color:#06231a}
+:root[data-theme="dark"] .alert-scope-drawer{border-top-color:#24322d}
+:root[data-theme="dark"] .alert-scope-search{background:#151e1b;border-color:#2a3934;color:#e6f0ec}
+:root[data-theme="dark"] .badge.alert-scope-warn{background:rgba(245,158,11,.16);color:#fcd34d;border-color:rgba(251,191,36,.32)}
 :root[data-theme="dark"] .sys-log-title{color:#edf3f0}
 :root[data-theme="dark"] .sys-log-body{color:#8fa199}
 :root[data-theme="dark"] .sys-file-code{color:#6ee7b7}

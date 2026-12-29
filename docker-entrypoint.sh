@@ -92,6 +92,9 @@ if [ "$ENABLE_FWD" = "1" ] && [ -x /usr/local/bin/pulse-forwarder ]; then
         http://*) set -- "$@" --insecure-cookies ;;
       esac
 
+      if [ -f "${PULSE_FORWARDER_DB}" ]; then
+        run_as_pulse env PYTHONPATH=/app python3 -c "import sys; from flux_bridge import purge_legacy_flux_telegram; purge_legacy_flux_telegram(forwarder_db=sys.argv[1])" "${PULSE_FORWARDER_DB}" 2>/dev/null || true
+      fi
       run_as_pulse /usr/local/bin/pulse-forwarder "$@" &
       FWD_PID="$!"
       ;;

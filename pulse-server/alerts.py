@@ -34,6 +34,9 @@ TG_CHAT_ID_RE = re.compile(r'^(?:-?\d{3,24}|@[A-Za-z0-9_]{4,64})$')
 ALLOWED_OFFLINE_GRACE = (60, 120, 300, 600, 900)
 ALLOWED_EXPIRY_DAYS = (1, 3, 7, 14, 30)
 ALLOWED_COOLDOWN_SEC = (60, 300, 900, 1800, 3600)
+ALERT_RULE_KEYS = ('node_offline', 'expiry', 'traffic', 'block', 'route')
+ALLOWED_SCOPE_MODES = ('all', 'include', 'exclude')
+MAX_SCOPE_NODE_IDS = 1000
 
 _ALERT_TZ = dt.timezone(dt.timedelta(hours=8))
 _EXPIRY_DATE_RE = re.compile(r'^(\d{4})-(\d{2})-(\d{2})$')
@@ -71,10 +74,78 @@ DEFAULT_ALERT_CONFIG: dict[str, object] = {
         'route': True,
         'traffic': True,
     },
+    'rule_scopes': {
+        key: {'mode': 'all', 'node_ids': []}
+        for key in ALERT_RULE_KEYS
+    },
     'offline_grace_sec': 120,
     'expiry_days': 7,
     'cooldown_sec': 300,
 }
+
+
+def _default_rule_scopes() -> dict[str, dict[str, object]]:
+    return {key: {'mode': 'all', 'node_ids': []} for key in ALERT_RULE_KEYS}
+
+
+def _normalize_rule_scope(
+    raw: object,
+    *,
+    strict: bool = False,
+    key: str = '',
+) -> dict[str, object]:
+    if not isinstance(raw, dict):
+        if strict:
+            raise ValueError(f'rule_scopes.{key} 格式无效')
+        return {'mode': 'all', 'node_ids': []}
+    mode = raw.get('mode', 'all')
+    if not isinstance(mode, str) or mode not in ALLOWED_SCOPE_MODES:
+        if strict:
+            raise ValueError(f'rule_scopes.{key}.mode 须为 all、include 或 exclude')
+        mode = 'all'
+    raw_ids = raw.get('node_ids', [])
+    if not isinstance(raw_ids, list):
+        if strict:
+            raise ValueError(f'rule_scopes.{key}.node_ids 须为节点 ID 列表')
+        raw_ids = []
+    if strict and len(raw_ids) > MAX_SCOPE_NODE_IDS:
+        raise ValueError(f'rule_scopes.{key}.node_ids 数量不能超过 {MAX_SCOPE_NODE_IDS}')
+    clean_ids: list[int] = []
+    seen: set[int] = set()
+    for item in raw_ids:
+        if type(item) is int and item > 0:
+            if item not in seen:
+                seen.add(item)
+                clean_ids.append(item)
+                if len(clean_ids) >= MAX_SCOPE_NODE_IDS:
+                    break
+        elif strict:
+            raise ValueError(f'rule_scopes.{key}.node_ids 须为正整数列表')
+    clean_ids.sort()
+    return {
+        'mode': mode,
+        'node_ids': [] if mode == 'all' else clean_ids,
+    }
+
+
+def rule_allows_node(cfg: dict[str, object], rule_key: str, node_id: int | None) -> bool:
+    """Return True when rule_key is configured to emit alerts for node_id."""
+    if node_id is None or rule_key not in ALERT_RULE_KEYS:
+        return True
+    scopes = cfg.get('rule_scopes')
+    if not isinstance(scopes, dict):
+        return True
+    scope = scopes.get(rule_key)
+    if not isinstance(scope, dict):
+        return True
+    mode = str(scope.get('mode') or 'all')
+    raw_ids = scope.get('node_ids')
+    id_set = {x for x in raw_ids if type(x) is int and x > 0} if isinstance(raw_ids, list) else set()
+    if mode == 'include':
+        return int(node_id) in id_set
+    if mode == 'exclude':
+        return int(node_id) not in id_set
+    return True
 
 BLOCK_ALERT_KINDS = {BLOCK_PARTIAL, BLOCK_TCP, BLOCK_IP, BLOCK_TCP_UNKNOWN}
 BLOCK_SEVERE_KINDS = {BLOCK_TCP, BLOCK_IP, BLOCK_TCP_UNKNOWN}
@@ -130,6 +201,7 @@ def load_alert_config(c: sqlite3.Connection) -> dict[str, object]:
         'telegram': dict(DEFAULT_ALERT_CONFIG['telegram']),  # type: ignore[arg-type]
         'webhook': dict(DEFAULT_ALERT_CONFIG['webhook']),  # type: ignore[arg-type]
         'rules': dict(DEFAULT_ALERT_CONFIG['rules']),  # type: ignore[arg-type]
+        'rule_scopes': _default_rule_scopes(),
         'offline_grace_sec': int(DEFAULT_ALERT_CONFIG['offline_grace_sec']),  # type: ignore[arg-type]
         'expiry_days': int(DEFAULT_ALERT_CONFIG['expiry_days']),  # type: ignore[arg-type]
         'cooldown_sec': int(DEFAULT_ALERT_CONFIG['cooldown_sec']),  # type: ignore[arg-type]
@@ -172,9 +244,17 @@ def load_alert_config(c: sqlite3.Connection) -> dict[str, object]:
     if isinstance(rules, dict):
         r_dst = cfg['rules']
         assert isinstance(r_dst, dict)
-        for key in ('node_offline', 'expiry', 'block', 'route', 'traffic'):
+        for key in ALERT_RULE_KEYS:
             if isinstance(rules.get(key), bool):
                 r_dst[key] = rules[key]
+
+    raw_scopes = raw.get('rule_scopes')
+    if isinstance(raw_scopes, dict):
+        s_dst = cfg['rule_scopes']
+        assert isinstance(s_dst, dict)
+        for key in ALERT_RULE_KEYS:
+            if key in raw_scopes:
+                s_dst[key] = _normalize_rule_scope(raw_scopes[key], strict=False, key=key)
 
     if type(raw.get('offline_grace_sec')) is int and raw['offline_grace_sec'] in ALLOWED_OFFLINE_GRACE:
         cfg['offline_grace_sec'] = raw['offline_grace_sec']
@@ -273,11 +353,27 @@ def validate_alert_config(
     if not isinstance(raw_rules, dict):
         raise ValueError('rules 配置格式无效')
     rules_out: dict[str, bool] = {}
-    for key in ('node_offline', 'expiry', 'block', 'route', 'traffic'):
+    for key in ALERT_RULE_KEYS:
         val = raw_rules.get(key, cur_rules.get(key, True))
         if type(val) is not bool:
             raise ValueError(f'rules.{key} 须为布尔值')
         rules_out[key] = val
+
+    cur_scopes = current.get('rule_scopes') if isinstance(current.get('rule_scopes'), dict) else {}
+    raw_scopes = body.get('rule_scopes')
+    if raw_scopes is None:
+        raw_scopes = {}
+    if not isinstance(raw_scopes, dict):
+        raise ValueError('rule_scopes 配置格式无效')
+    unknown_scopes = [k for k in raw_scopes if k not in ALERT_RULE_KEYS]
+    if unknown_scopes:
+        raise ValueError(f'不支持的告警范围规则：{unknown_scopes[0]}')
+    scopes_out: dict[str, dict[str, object]] = {}
+    for key in ALERT_RULE_KEYS:
+        if key in raw_scopes:
+            scopes_out[key] = _normalize_rule_scope(raw_scopes[key], strict=True, key=key)
+        else:
+            scopes_out[key] = _normalize_rule_scope(cur_scopes.get(key), strict=False, key=key)
 
     grace = body.get('offline_grace_sec', current.get('offline_grace_sec', 120))
     if type(grace) is not int or grace not in ALLOWED_OFFLINE_GRACE:
@@ -302,6 +398,7 @@ def validate_alert_config(
             'secret': wh_secret,
         },
         'rules': rules_out,
+        'rule_scopes': scopes_out,
         'offline_grace_sec': grace,
         'expiry_days': expiry_days,
         'cooldown_sec': cooldown,
@@ -313,6 +410,11 @@ def redact_alert_config(cfg: dict[str, object]) -> dict[str, object]:
     tg = cfg.get('telegram') if isinstance(cfg.get('telegram'), dict) else {}
     wh = cfg.get('webhook') if isinstance(cfg.get('webhook'), dict) else {}
     rules = cfg.get('rules') if isinstance(cfg.get('rules'), dict) else {}
+    raw_scopes = cfg.get('rule_scopes') if isinstance(cfg.get('rule_scopes'), dict) else {}
+    scopes_out = {
+        key: _normalize_rule_scope(raw_scopes.get(key), strict=False, key=key)
+        for key in ALERT_RULE_KEYS
+    }
     tok = str(tg.get('bot_token') or '')
     sec = str(wh.get('secret') or '')
     return {
@@ -336,6 +438,7 @@ def redact_alert_config(cfg: dict[str, object]) -> dict[str, object]:
             'route': bool(rules.get('route', True)),
             'traffic': bool(rules.get('traffic', True)),
         },
+        'rule_scopes': scopes_out,
         'offline_grace_sec': int(cfg.get('offline_grace_sec', 120)),  # type: ignore[arg-type]
         'expiry_days': int(cfg.get('expiry_days', 7)),  # type: ignore[arg-type]
         'cooldown_sec': int(cfg.get('cooldown_sec', 300)),  # type: ignore[arg-type]
@@ -575,6 +678,10 @@ class AlertDispatcher:
         rule_key = str(job.get('rule_key') or '')
         if rule_key and not rules.get(rule_key, True):
             return
+        raw_nid = job.get('node_id')
+        node_id_int = int(raw_nid) if type(raw_nid) is int else None
+        if rule_key and not rule_allows_node(cfg, rule_key, node_id_int):
+            return
         now_ts = int(job.get('at') or time.time())
         results = deliver_to_channels(
             cfg,
@@ -781,7 +888,7 @@ def evaluate_periodic_alerts(
                 if prev_status == 'alerted_offline':
                     down_since = int(prev.get('pending_since') or seen or now_ts) if prev else now_ts
                     _upsert_state(c, skey, 'online', last_value=str(seen), pending_since=None, notified_at=now_ts, now=now_ts)
-                    if offline_enabled:
+                    if offline_enabled and rule_allows_node(cfg, 'node_offline', nid):
                         dispatcher.enqueue(
                             event_type='node_recovery',
                             rule_key='node_offline',
@@ -813,7 +920,7 @@ def evaluate_periodic_alerts(
                         notified_at=now_ts,
                         now=now_ts,
                     )
-                    if offline_enabled:
+                    if offline_enabled and rule_allows_node(cfg, 'node_offline', nid):
                         dispatcher.enqueue(
                             event_type='node_offline',
                             rule_key='node_offline',
@@ -841,7 +948,11 @@ def evaluate_periodic_alerts(
                 days_left = (exp_date - cur_date).days
                 ekey = f'expiry:{nid}'
                 prev_exp = existing_states.get(ekey)
-                if days_left in reminder_days and (not prev_exp or prev_exp.get('last_value') != today_str):
+                if (
+                    days_left in reminder_days
+                    and rule_allows_node(cfg, 'expiry', nid)
+                    and (not prev_exp or prev_exp.get('last_value') != today_str)
+                ):
                     _upsert_state(
                         c,
                         ekey,
@@ -896,7 +1007,7 @@ def evaluate_periodic_alerts(
             exh_token = f'{cyc_key}:exhausted'
             warn_token = f'{cyc_key}:warn'
             if bool(qinfo.get('exhausted')):
-                if prev_val != exh_token:
+                if prev_val != exh_token and rule_allows_node(cfg, 'traffic', nid):
                     _upsert_state(c, tkey, 'exhausted', last_value=exh_token, pending_since=None, notified_at=now_ts, now=now_ts)
                     if traffic_enabled:
                         dispatcher.enqueue(
@@ -916,7 +1027,7 @@ def evaluate_periodic_alerts(
                         )
                         queued['traffic_exhausted'] += 1
             elif bool(qinfo.get('warn_reached')):
-                if prev_val not in (warn_token, exh_token):
+                if prev_val not in (warn_token, exh_token) and rule_allows_node(cfg, 'traffic', nid):
                     _upsert_state(c, tkey, 'warn', last_value=warn_token, pending_since=None, notified_at=now_ts, now=now_ts)
                     if traffic_enabled:
                         dispatcher.enqueue(
@@ -959,7 +1070,11 @@ def evaluate_block_alerts(
         return 0
     cfg = load_alert_config(c)
     rules = cfg.get('rules') if isinstance(cfg.get('rules'), dict) else {}
-    block_enabled = bool(cfg.get('enabled', True)) and bool(rules.get('block', True))
+    block_enabled = (
+        bool(cfg.get('enabled', True))
+        and bool(rules.get('block', True))
+        and rule_allows_node(cfg, 'block', node_id)
+    )
     name = str(node['name'] or f'#{node_id}')
     meta = _node_meta_line(node)
     sent = 0
@@ -1058,7 +1173,11 @@ def evaluate_route_alerts(
         return 0
     cfg = load_alert_config(c)
     rules = cfg.get('rules') if isinstance(cfg.get('rules'), dict) else {}
-    if not (bool(cfg.get('enabled', True)) and bool(rules.get('route', True))):
+    if not (
+        bool(cfg.get('enabled', True))
+        and bool(rules.get('route', True))
+        and rule_allows_node(cfg, 'route', node_id)
+    ):
         return 0
     cooldown = int(cfg.get('cooldown_sec', 300))
     skey = f'route:{node_id}'

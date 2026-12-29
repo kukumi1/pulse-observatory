@@ -10,7 +10,7 @@ from shlex import quote
 from typing import cast
 from flux_bridge import (
     FluxBridgeClient, FluxBridgeError, build_unified_install_command,
-    ensure_flux_bridge_schema, reconcile_flux_links,
+    ensure_flux_bridge_schema, purge_legacy_flux_telegram, reconcile_flux_links,
 )
 from flux_singbox import ensure_singbox_profile_schema
 from flux_orchestrator import FluxRouteOrchestrator, ReservationTimeoutError
@@ -20,7 +20,7 @@ from flux_proxy import (
 )
 from mcp_server import MCP_NON_NODE_AUDIT_ACTIONS, McpRuntime, ensure_mcp_schema
 from alerts import (
-    AlertDispatcher, TELEGRAM_API_BASE, TG_TOKEN_RE, evaluate_block_alerts,
+    AlertDispatcher, TELEGRAM_API_BASE, evaluate_block_alerts,
     evaluate_periodic_alerts, evaluate_route_alerts, load_alert_config,
     query_alert_logs, redact_alert_config, save_alert_config,
     validate_alert_config,
@@ -1168,6 +1168,8 @@ class PulseServer(ThreadingHTTPServer):
         self.peer_probe_queue = {}
         self.peer_probe_results = {}
         self._closing = False
+        self._flux_legacy_alerts_silenced = False
+        self._flux_legacy_db_purged = False
         self._warmup_thread = None
         self._maint_thread = None
         self._backup_thread = None
@@ -2157,9 +2159,25 @@ class PulseServer(ThreadingHTTPServer):
                     )
             except Exception:
                 logging.warning('Periodic alert evaluation failed', exc_info=True)
+            if self.flux_bridge.enabled and not self._flux_legacy_alerts_silenced:
+                try:
+                    self._silence_legacy_flux_notifications()
+                except Exception:
+                    logging.debug('Legacy FluxLite alert cleanup failed', exc_info=True)
             self._maybe_trigger_backup_async()
             if self._maint_stop.wait(interval):
                 return
+    def _silence_legacy_flux_notifications(self) -> None:
+        """Retire legacy FluxLite Telegram credentials and push notifications once."""
+        if not self._flux_legacy_db_purged:
+            res = purge_legacy_flux_telegram(self.db)
+            self._flux_legacy_db_purged = True
+            if res.get('telegram_cleared'):
+                logging.info('Cleared retired FluxLite Telegram configuration from forwarder DB')
+        if self.flux_bridge.enabled and not self._flux_legacy_alerts_silenced:
+            if self.flux_bridge.disable_legacy_alerts():
+                self._flux_legacy_alerts_silenced = True
+                logging.info('Disabled retired FluxLite alert push events over bridge')
     def _maybe_trigger_backup_async(self) -> None:
         if self._closing:
             return
@@ -4744,32 +4762,7 @@ class Handler(BaseHTTPRequestHandler):
         bridge = self.pulse.flux_bridge
         if method == 'GET' and path == 'audit':
             return self.reply(200, {'entries': [flux_admin_data(entry) for entry in bridge.list_audit(200)]})
-        if method == 'POST' and path == 'alerts/test':
-            bridge.test_alert()
-            return self.reply(200, {'ok': True})
-        if method == 'POST' and path == 'alerts':
-            result = bridge.save_alerts(self.body(65536))
-            action = 'flux_alert_config_save'
-        elif (method, path) in (('GET', 'alerts'), ('POST', 'alerts/sync-telegram')):
-            with self.pulse.connection() as c:
-                tg = load_alert_config(c)['telegram']
-            if not isinstance(tg, dict):
-                raise Problem(500, '探针告警配置异常')
-            token, chat = tg['bot_token'], tg['chat_id']
-            ready = bool(TG_TOKEN_RE.fullmatch(token) and re.fullmatch(r'-?[0-9]{1,19}', chat)
-                         and 0 < abs(int(chat)) < 2**63)
-            if method == 'GET':
-                return self.reply(200, {**flux_admin_data(bridge.get_alerts()),
-                                        'pulse_telegram_ready': ready, 'pulse_chat_id': chat})
-            if not ready:
-                raise Problem(400, '请先在上方探针被动告警中保存 Bot Token 与纯数字 Chat ID')
-            result = bridge.sync_telegram(token, int(chat))
-            action = 'flux_telegram_sync'
-        else:
-            raise Problem(404, '页面或接口不存在')
-        with self.pulse.connection() as c:
-            audit(c, action)
-        return self.reply(200, flux_admin_data(result))
+        raise Problem(404, '页面或接口不存在')
 
     def _flux_pending(self) -> tuple[list, list]:
         """Look up tickets before taking either the link lock or a SQLite write lock."""

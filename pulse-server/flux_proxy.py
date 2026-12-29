@@ -239,8 +239,6 @@ _FORWARDER_EXACT_COMPAT_PATHS = frozenset({
     '/api/enroll/key',
     '/api/enroll/realm',
     '/api/enroll/report',
-    '/telegram',
-    '/telegram/',
     '/uninstall.sh',
 })
 
@@ -266,8 +264,6 @@ def resolve_flux_proxy_route(
     if (
         path in _FORWARDER_EXACT_COMPAT_PATHS
         or path.startswith('/sub/')
-        or path.startswith('/telegram/')
-        or path.startswith('/api/telegram/')
     ):
         return ('proxy', path, False)
     if path.startswith('/assets/') and not has_public_asset:
@@ -341,7 +337,7 @@ def _resolve_toplevel_embed_redirect(
         return None
     if (
         target_path in _HOOK_ASSETS
-        or target_path.startswith(('/api/', '/assets/', '/sub/', '/telegram'))
+        or target_path.startswith(('/api/', '/assets/', '/sub/'))
         or target_path.lower().endswith(_STATIC_ASSET_SUFFIXES)
     ):
         return None

@@ -150,7 +150,18 @@ async function main(){
   assert(await ev("document.querySelectorAll('select:not(.psel-native)').length===0"));
   await ev("document.querySelector('#alert-tg-token').value='123456789:TestBotTokenabcdefghijklmnop';document.querySelector('#alert-tg-chat').value='100010001';document.querySelector('#alert-save-btn').click()");
   await until(()=>ev("document.querySelector('#alert-tg-status')?.textContent==='已配置启用' && document.querySelector('#alert-tg-token').value===''"));
-  assert(await ev("document.querySelectorAll('#view-system .panel-collapsible').length===4 && !$('panel-body-sys_alert').hidden && $('panel-body-sys_backup').hidden && $('flux-alert-panel').hidden && $('flux-audit-panel').hidden"));
+  assert(await ev("document.querySelectorAll('#view-system .panel-collapsible').length===3 && !$('flux-alert-panel') && !$('panel-body-sys_alert').hidden && $('panel-body-sys_backup').hidden && $('flux-audit-panel').hidden"));
+  // Per-rule node scope selector: switch node_offline to include, select all, switch route to exclude, save and reload
+  await ev("document.querySelector('[data-scope-rule=node_offline][data-scope-mode=include]').click()");
+  assert(await ev("!document.querySelector('[data-scope-drawer=node_offline]').hidden && document.querySelector('[data-scope-summary=node_offline]').textContent.includes('未选机器')"));
+  await ev("document.querySelector('[data-scope-act=all][data-scope-rule=node_offline]').click()");
+  assert(await ev("document.querySelector('[data-scope-summary=node_offline]').textContent==='仅通知 1 台'"));
+  await ev("document.querySelector('[data-scope-rule=route][data-scope-mode=exclude]').click();document.querySelector('[data-scope-act=all][data-scope-rule=route]').click()");
+  assert(await ev("document.querySelector('[data-scope-summary=route]').textContent==='排除 1 台' && document.querySelectorAll('#view-system [style]').length===0"));
+  await ev("document.querySelector('#alert-save-btn').click()");
+  await until(()=>ev("ui.alertData?.config?.rule_scopes?.node_offline?.mode==='include' && ui.alertData.config.rule_scopes.node_offline.node_ids.length===1 && ui.alertData.config.rule_scopes.route.mode==='exclude'"));
+  await ev("document.querySelector('[data-scope-act=clear][data-scope-rule=route]').click();document.querySelector('[data-scope-rule=route][data-scope-mode=all]').click();document.querySelector('[data-scope-rule=node_offline][data-scope-mode=all]').click();document.querySelector('#alert-save-btn').click()");
+  await until(()=>ev("ui.alertData?.config?.rule_scopes?.node_offline?.mode==='all' && ui.alertData.config.rule_scopes.route.mode==='all' && document.querySelector('[data-scope-drawer=node_offline]').hidden"));
   await ev("document.querySelector('.panel-toggle-btn[data-panel-toggle=sys_backup]').click()");
   assert(await ev("!$('panel-body-sys_backup').hidden"));
   await ev("document.querySelector('#backup-create-now').click()");
@@ -474,7 +485,7 @@ async function main(){
   // Exercise enabled-bridge DOM flows without running an installer or contacting Telegram.
   await ev(`(async () => {
     const original = window.fetch;
-    window.__bridge = {original, linked:false, offline:false, channel:{telegram_bound:false}};
+    window.__bridge = {original, linked:false, offline:false};
     window.fetch = async (url, opts) => {
       const mock = window.__bridge;
       if (url === '/api/admin/nodes') {
@@ -508,15 +519,6 @@ async function main(){
         {action:'nodes.reorder', ts:'2026-12-16T02:30:00Z', at:'2025-01-01T00:00:00Z'},
         {action:'routes.reorder'}, {action:'console.unlock_failed'},
         {action:'route.apply', target:'edge'}, {action:'singbox.create',ok:false}]});
-      if (url === '/api/admin/flux/alerts/sync-telegram') {
-        mock.channel = {telegram_bound:true, bot_username:'pulse_bot', bound_username:'@owner', bound_user_id:100010001};
-        return Response.json(mock.channel);
-      }
-      if (url === '/api/admin/flux/alerts') {
-        if (opts.body) mock.alerts = JSON.parse(opts.body);
-        return Response.json({...mock.channel, pulse_telegram_ready:true, pulse_chat_id:'100010001',
-          settings:{events:{quota:true},daily_hour:0,excluded_nodes:{node_offline:[42]}}});
-      }
       return original(url, opts);
     };
     await loadNodes();
@@ -564,26 +566,19 @@ async function main(){
   await ev("runNodeAction('flux-repair', ui.nodes[0], document.createElement('button'))");
   await until(()=>ev("$('notice').textContent.endsWith('Realm 2.9.4 · 审计 Agent 已连接')"));
   await ev("location.hash='fl-settings'");
-  await until(()=>ev("location.hash==='#system' && !$('flux-alert-panel').hidden && !$('flux-alert-settings').hidden && $('flux-audit-rows').textContent.includes('下发链路')"));
-  await ev("document.querySelector('.panel-toggle-btn[data-panel-toggle=flux_alert]').click();document.querySelector('.panel-toggle-btn[data-panel-toggle=flux_audit]').click()");
-  assert(await ev("!$('panel-body-flux_alert').hidden && !$('panel-body-flux_audit').hidden && $('flux-alert-daily-hour').options.length===24 && !$('flux-alert-sync-btn').hidden"));
+  await until(()=>ev("location.hash==='#system' && !$('flux-alert-panel') && !$('flux-audit-panel').hidden && $('flux-audit-rows').textContent.includes('下发链路')"));
+  await ev("document.querySelector('.panel-toggle-btn[data-panel-toggle=flux_audit]').click()");
+  assert(await ev("!$('panel-body-flux_audit').hidden"));
   assert(await ev("$('flux-audit-rows').rows[0].cells[0].textContent===time('2026-12-16T02:30:00Z')"));
-  assert(await ev("!$('flux-alert-save-btn').disabled && $('flux-alert-test-btn').disabled"));
-  await ev("$('flux-alert-sync-btn').click()");
-  await until(()=>ev("!$('flux-alert-test-btn').disabled && $('flux-alert-bot').textContent==='@pulse_bot · @owner · Chat 100010001'"));
-  await ev("__bridge.channel={telegram_bound:true,bot_username:'@pulse_bot',bound_username:'owner',bound_user_id:-123};loadFluxAlerts()");
-  assert(await ev("!$('flux-alert-test-btn').disabled && $('flux-alert-bot').textContent==='@pulse_bot · @owner · Chat -123'"));
-  await ev("__bridge.channel={telegram_bound:false};loadFluxAlerts({channelOnly:true})");
-  assert(await ev("$('flux-alert-test-btn').disabled && !$('flux-alert-save-btn').disabled"));
   for (const [category, label] of [['machine','调整机器顺序'], ['route','调整链路顺序']]) {
     await ev(`$('flux-audit-cat').value='${category}';$('flux-audit-cat').dispatchEvent(new Event('change'))`);
     assert(await ev(`$('flux-audit-rows').textContent.includes('${label}')`));
   }
-  await ev("$('flux-alert-save-btn').click();$('flux-audit-cat').value='failed';$('flux-audit-cat').dispatchEvent(new Event('change'))");
-  await until(()=>ev("__bridge.alerts?.daily_hour===0 && __bridge.alerts.excluded_nodes.node_offline[0]===42 && $('flux-audit-rows').rows.length===2 && $('flux-audit-rows').textContent.includes('创建节点')"));
+  await ev("$('flux-audit-cat').value='failed';$('flux-audit-cat').dispatchEvent(new Event('change'))");
+  await until(()=>ev("$('flux-audit-rows').rows.length===2 && $('flux-audit-rows').textContent.includes('创建节点')"));
   assert.equal(await ev("$('flux-audit-rows').rows[0].cells[1].textContent"), '解锁终端失败');
   await ev("__bridge.offline=true;loadSystemView()");
-  assert(await ev("$('flux-alert-status').textContent.includes('暂不可用') && $('flux-audit-caption').textContent.includes('暂不可用') && $('alert-tg-status').textContent==='已配置启用' && !$('panel-body-sys_backup').hidden"));
+  assert(await ev("$('flux-audit-caption').textContent.includes('暂不可用') && $('alert-tg-status').textContent==='已配置启用' && !$('panel-body-sys_backup').hidden"));
   await ev("window.dispatchEvent(new MessageEvent('message',{origin:location.origin,source:$('flux-frame').contentWindow,data:{type:'pulse:open-nodes'}}))");
   await until(()=>ev("location.hash==='#nodes'"));
   await ev("window.fetch=__bridge.original;loadNodes()");

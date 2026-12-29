@@ -41,7 +41,7 @@ const PulseTheme = (() => {
 const $ = id => document.getElementById(id);
 const ui = {
   fluxEnabled: false, fluxOnline: null, fluxNodes: [],
-  fluxAlertRun: 0, fluxAlertSettings: null, fluxTelegramBound: false, fluxAuditRun: 0, fluxAuditEntries: [],
+  fluxAuditRun: 0, fluxAuditEntries: [],
   authenticated: false, sseConnected: false, revision: 0, view: 'overview', nodes: [], targets: [], nodeEndpoints: [],
   scheduledTasks: [], pendingCounts: { ipquality: 0, speedtest: 0, route: 0, block: 0 },
   editingTarget: null, editingCustomTask: null, customTaskView: 'by-task', customTaskSelectedNodes: new Set(), ctNodesTouched: false, ctNodeQuery: '', ctNodeFilter: 'all', ctNodeExpanded: null,
@@ -57,7 +57,7 @@ const ui = {
   ledgerData: null, ledgerRun: 0, ledgerDays: 90, ledgerSelected: 'all', ledgerSort: 'today', ledgerQuery: '',
   nodeSort: { mode: 'auto', by: 'group_region', dir: 'asc' }, nodeSortRun: 0, nodeDragId: null,
   latestAgentVersion: '', selectedNodes: new Set(), onlyOutdatedFilter: false, upgradeNodeIds: [], upgradeTab: 'system',
-  alertData: null, alertClearTgToken: false, alertClearWhSecret: false, backupData: null, systemRun: 0,
+  alertData: null, alertClearTgToken: false, alertClearWhSecret: false, alertRuleScopes: null, backupData: null, systemRun: 0,
   account: null, accountSessions: [], resetCommand: '',
   mcpData: null, mcpNewScope: 'read', mcpTransport: 'http', mcpClient: 'antigravity',
   mcpCreatedPlainToken: '', mcpCreatedTokenId: null, mcpRevokeConfirmId: null, mcpRevokeTimer: 0
@@ -1123,7 +1123,8 @@ function showLogin(message = '') {
   clearBlockPollTimers();
   clearTimeout(ui.mcpRevokeTimer);
   clearTimeout(ui.cnDisplaySaveTimer);
-  ui.nodes = []; ui.targets = []; ui.targetsLoaded = false; ui.cnDisplaySelected = new Set(); ui.cnDisplayNodes = new Set(); ui.cnDisplayInterval = 60; ui.cnDisplayLoaded = false; ui.cnDisplaySaveTimer = 0; ui.cnDisplayPrev = null; ui.intlLatencyEnabled = false; ui.intlLatencyLoaded = false; ui.scheduledTasks = []; ui.pendingCounts = { ipquality: 0, speedtest: 0, route: 0, block: 0 }; ui.editingTarget = null; ui.origin = ''; ui.loaded = false; ui.editing = null; ui.revoke = null; ui.overviewData = null; ui.ovGroup = 'all'; ui.ovBwModel = null; ui.blockOverview = null; ui.blockFilter = 'all'; ui.blockDraftTargets = []; ui.blockDetailNodeId = null; ui.nodeSort = { mode: 'auto', by: 'group_region', dir: 'asc' }; ui.nodeDragId = null; ui.latestAgentVersion = ''; ui.selectedNodes.clear(); ui.onlyOutdatedFilter = false; ui.upgradeNodeIds = []; ui.alertData = null; ui.backupData = null; ui.account = null; ui.accountSessions = []; ui.mcpData = null; ui.mcpNewScope = 'read'; ui.mcpTransport = 'http'; ui.mcpClient = 'antigravity'; ui.mcpCreatedPlainToken = ''; ui.mcpCreatedTokenId = null; ui.mcpRevokeConfirmId = null; ui.mcpRevokeTimer = 0;
+  ui.nodes = []; ui.targets = []; ui.targetsLoaded = false; ui.cnDisplaySelected = new Set(); ui.cnDisplayNodes = new Set(); ui.cnDisplayInterval = 60; ui.cnDisplayLoaded = false; ui.cnDisplaySaveTimer = 0; ui.cnDisplayPrev = null; ui.intlLatencyEnabled = false; ui.intlLatencyLoaded = false; ui.scheduledTasks = []; ui.pendingCounts = { ipquality: 0, speedtest: 0, route: 0, block: 0 }; ui.editingTarget = null; ui.origin = ''; ui.loaded = false; ui.editing = null; ui.revoke = null; ui.overviewData = null; ui.ovGroup = 'all'; ui.ovBwModel = null; ui.blockOverview = null; ui.blockFilter = 'all'; ui.blockDraftTargets = []; ui.blockDetailNodeId = null; ui.nodeSort = { mode: 'auto', by: 'group_region', dir: 'asc' }; ui.nodeDragId = null; ui.latestAgentVersion = ''; ui.selectedNodes.clear(); ui.onlyOutdatedFilter = false; ui.upgradeNodeIds = []; ui.alertData = null; ui.alertRuleScopes = null; ui.backupData = null; ui.account = null; ui.accountSessions = []; ui.mcpData = null; ui.mcpNewScope = 'read'; ui.mcpTransport = 'http'; ui.mcpClient = 'antigravity'; ui.mcpCreatedPlainToken = ''; ui.mcpCreatedTokenId = null; ui.mcpRevokeConfirmId = null; ui.mcpRevokeTimer = 0;
+  document.querySelectorAll('[data-scope-grid]').forEach(el => el.replaceChildren());
   NodeActionMenu.close(false);
   updateSidebarStats();
   updateAccountSidebar();
@@ -2797,7 +2798,6 @@ async function loadNodes() {
   setFluxEnabled(!!data.flux_enabled);
   ui.fluxOnline = !!data.flux_online;
   ui.fluxNodes = Array.isArray(data.flux_nodes) ? data.flux_nodes : [];
-  if (ui.view === 'system' && ui.fluxAlertSettings) renderFluxExclusions();
   if (ui.view.startsWith('fl-') && wasOnline !== ui.fluxOnline) showFluxView();
   if (data.node_sort) ui.nodeSort = normalizeNodeSort(data.node_sort);
   if (data.latest_agent_version !== undefined) ui.latestAgentVersion = text(data.latest_agent_version);
@@ -2814,6 +2814,7 @@ async function loadNodes() {
   renderFilters(); overview(); renderNodes();
   if (ui.view === 'latency') renderCnDisplayGrid();
   if (ui.view === 'targets') renderRouteCfgPanel();
+  if (ui.view === 'system' && ui.alertData) renderAlertRuleScopes();
   syncOpenFluxAttachDialog();
   if ($('agent-upgrade-dialog')?.open && ui.upgradeNodeIds.length) renderUpgradeDialog();
   if (ui.view === 'block') renderBlockPage();
@@ -2938,7 +2939,7 @@ $('audit-category-filter')?.addEventListener('change', e => {
 let pendingConsoleFluxNodeId = null, fluxSSOPending = false, fluxSSOError = '';
 function setFluxEnabled(enabled) {
   ui.fluxEnabled = enabled;
-  $('flux-alert-panel').hidden = $('flux-audit-panel').hidden = !enabled;
+  $('flux-audit-panel').hidden = !enabled;
   const group = $('nav-flux-group');
   group.hidden = $('nav-flux-label').hidden = !enabled;
   if (enabled) {
@@ -2948,14 +2949,9 @@ function setFluxEnabled(enabled) {
   group.replaceChildren();
   ui.fluxOnline = null;
   ui.fluxNodes = [];
-  ui.fluxAlertRun++;
   ui.fluxAuditRun++;
-  ui.fluxAlertSettings = null;
-  ui.fluxTelegramBound = false;
   ui.fluxAuditEntries = [];
   $('flux-audit-rows').replaceChildren();
-  $('flux-alert-excluded').replaceChildren();
-  $('flux-alert-settings').hidden = true;
   pendingConsoleFluxNodeId = null;
   fluxSSOError = '';
   if ($('flux-frame').hasAttribute('src')) $('flux-frame').removeAttribute('src');
@@ -4127,7 +4123,7 @@ document.querySelectorAll('[data-enroll-tab]').forEach(btn => btn.addEventListen
   if (mode === 'new' && !$('install-command').textContent) generateNewCommand();
 }));
 /* 默认展开自定义延迟任务、IP 质量、探针告警与 MCP 智能接入，其余面板按本机偏好恢复。 */
-const panelCollapseDefaults = { custom_latency: false, cn_display: false, ipq: false, speed: true, route: true, sys_alert: false, flux_alert: true, flux_audit: true, sys_backup: true, acc_mcp: false };
+const panelCollapseDefaults = { custom_latency: false, cn_display: false, ipq: false, speed: true, route: true, sys_alert: false, flux_audit: true, sys_backup: true, acc_mcp: false };
 let panelCollapseState = { ...panelCollapseDefaults };
 try {
   const saved = JSON.parse(localStorage.getItem('pulse.admin.collapsed') || 'null');
@@ -8218,6 +8214,8 @@ function renderSystemAlerts(data) {
   if ($('alert-rule-traffic')) $('alert-rule-traffic').checked = rules.traffic !== false;
   if ($('alert-rule-block')) $('alert-rule-block').checked = rules.block !== false;
   if ($('alert-rule-route')) $('alert-rule-route').checked = rules.route !== false;
+  syncAlertRuleScopesFromConfig(cfg.rule_scopes || {});
+  renderAlertRuleScopes();
   if ($('alert-offline-grace') && cfg.offline_grace_sec) $('alert-offline-grace').value = String(cfg.offline_grace_sec);
   if ($('alert-expiry-days') && cfg.expiry_days) $('alert-expiry-days').value = String(cfg.expiry_days);
   if ($('alert-cooldown-sec') && cfg.cooldown_sec) $('alert-cooldown-sec').value = String(cfg.cooldown_sec);
@@ -8314,6 +8312,7 @@ function collectAlertFormPayload() {
       block: Boolean($('alert-rule-block')?.checked),
       route: Boolean($('alert-rule-route')?.checked),
     },
+    rule_scopes: collectAlertRuleScopes(),
     offline_grace_sec: Number($('alert-offline-grace')?.value || 120),
     expiry_days: Number($('alert-expiry-days')?.value || 7),
     cooldown_sec: Number($('alert-cooldown-sec')?.value || 300),
@@ -8331,115 +8330,222 @@ function collectAlertFormPayload() {
   return payload;
 }
 
-const fluxAlertKeys = ['route_down', 'quota', 'expiry', 'node_offline', 'daily'];
-const fluxAlertHours = $('flux-alert-daily-hour');
-fluxAlertHours.replaceChildren(...Array.from({length: 24}, (_, h) => option(h, String(h).padStart(2, '0') + ':00')));
+const ALERT_RULE_META = [
+  { key: 'node_offline', inputId: 'alert-rule-offline', label: '机器掉线与恢复' },
+  { key: 'expiry', inputId: 'alert-rule-expiry', label: '到期前提醒' },
+  { key: 'traffic', inputId: 'alert-rule-traffic', label: '流量配额预警' },
+  { key: 'block', inputId: 'alert-rule-block', label: 'IP 封锁异常' },
+  { key: 'route', inputId: 'alert-rule-route', label: '路由变更' },
+];
 
-function selectedFluxExclusions() {
-  return [...$('flux-alert-excluded').querySelectorAll('input:checked')].map(input => Number(input.value));
-}
-function updateFluxExclusionCount() {
-  $('flux-alert-exclusion-count').textContent = `免打扰机器 · 已选 ${selectedFluxExclusions().length} 台`;
-}
-$('flux-alert-excluded').addEventListener('change', updateFluxExclusionCount);
-function renderFluxExclusions(ids = selectedFluxExclusions()) {
-  // The inventory and notification settings can arrive in either order.
-  const selected = new Set(ids.map(Number).filter(integer));
-  const names = new Map(ui.fluxNodes.map(n => [n.id, n.name]));
-  for (const id of selected) if (!names.has(id)) names.set(id, '机器 #' + id);
-  const box = $('flux-alert-excluded');
-  box.replaceChildren();
-  for (const [id, name] of names) {
-    const label = make('label', undefined, 'blk-sw');
-    const input = make('input');
-    input.type = 'checkbox';
-    input.value = String(id);
-    input.checked = selected.has(id);
-    label.append(input, make('span', name));
-    box.append(label);
+function ensureAlertRuleScopes() {
+  if (!ui.alertRuleScopes || typeof ui.alertRuleScopes !== 'object') {
+    ui.alertRuleScopes = {};
   }
-  if (!names.size) box.append(make('span', '暂无可选转发机器。', 'muted'));
-  updateFluxExclusionCount();
-}
-
-function renderFluxChannel(data) {
-  const channel = data.telegram || data.channel || data;
-  const bound = Boolean(data.telegram_bound ?? channel.bound ?? channel.configured ?? data.bound);
-  ui.fluxTelegramBound = bound;
-  if (ui.fluxAlertSettings) $('flux-alert-test-btn').disabled = !bound;
-  const account = text(channel.bot_username || channel.bot_name || channel.username || data.bot_username);
-  const botLabel = account && !account.startsWith('@') ? '@' + account : account;
-  const chatId = channel.bound_user_id || channel.chat_id || '';
-  const boundUser = text(channel.bound_username);
-  const binding = $('flux-alert-binding');
-  binding.textContent = bound ? '已绑定 Telegram' : '未绑定接收通道';
-  binding.className = 'badge ' + (bound ? 'active' : 'neutral');
-  $('flux-alert-bot').textContent = [botLabel, boundUser ? (boundUser.startsWith('@') ? boundUser : '@' + boundUser) : '',
-    chatId ? 'Chat ' + chatId : ''].filter(Boolean).join(' · ');
-  $('flux-alert-status').textContent = binding.textContent + ' · 链路、代理节点、机器与每日汇总';
-  $('flux-alert-sync-btn').hidden = !data.pulse_telegram_ready;
-  $('flux-alert-sync-hint').textContent = data.pulse_telegram_ready
-    ? `同步后将使用上方已保存的机器人，接收 Chat ID 为 ${data.pulse_chat_id}。`
-    : '如需复用探针机器人，请先在上方保存 Bot Token 与纯数字 Chat ID。';
-}
-
-async function loadFluxAlerts({ channelOnly = false } = {}) {
-  const run = ++ui.fluxAlertRun;
-  if (!channelOnly || !ui.fluxAlertSettings) {
-    ui.fluxAlertSettings = null;
-    $('flux-alert-save-btn').disabled = $('flux-alert-test-btn').disabled = true;
-    $('flux-alert-settings').hidden = true;
-    $('flux-alert-status').textContent = '正在读取转发通知…';
-  }
-  try {
-    const data = await api('/api/admin/flux/alerts');
-    if (run !== ui.fluxAlertRun) return;
-    renderFluxChannel(data);
-    if (channelOnly && ui.fluxAlertSettings) return;
-    const settings = data.settings || data.config || data;
-    const hour = settings.daily_hour ?? 9;
-    const excluded = settings.excluded_nodes || {};
-    if (!settings.events || typeof settings.events !== 'object' || Array.isArray(settings.events)
-        || !Number.isInteger(hour) || hour < 0 || hour > 23 || !Array.isArray(excluded.node_offline ?? [])) {
-      $('flux-alert-status').textContent = '转发通知配置不完整，请刷新后重试。';
-      return;
+  for (const { key } of ALERT_RULE_META) {
+    if (!ui.alertRuleScopes[key]) {
+      ui.alertRuleScopes[key] = { mode: 'all', nodeIds: new Set(), open: false, query: '' };
     }
-    for (const key of fluxAlertKeys) $('flux-alert-' + key).checked = !!settings.events[key];
-    fluxAlertHours.value = String(hour);
-    renderFluxExclusions(excluded.node_offline || []);
-    ui.fluxAlertSettings = { events: settings.events, excluded_nodes: excluded };
-    $('flux-alert-save-btn').disabled = false;
-    $('flux-alert-test-btn').disabled = !ui.fluxTelegramBound;
-    $('flux-alert-settings').hidden = false;
-    window.PulseSelect?.refresh();
-  } catch (err) {
-    if (run !== ui.fluxAlertRun || err.silent) return;
-    $('flux-alert-status').textContent = '转发通知暂不可用，请稍后刷新重试。';
-    $('flux-alert-sync-btn').hidden = true;
+  }
+  return ui.alertRuleScopes;
+}
+
+function syncAlertRuleScopesFromConfig(rawScopes) {
+  const prev = ui.alertRuleScopes || {};
+  const next = {};
+  for (const { key } of ALERT_RULE_META) {
+    const raw = rawScopes && typeof rawScopes[key] === 'object' ? rawScopes[key] : {};
+    const mode = ['all', 'include', 'exclude'].includes(raw.mode) ? raw.mode : 'all';
+    const ids = Array.isArray(raw.node_ids) ? raw.node_ids.map(Number).filter(integer) : [];
+    const prevState = prev[key];
+    next[key] = {
+      mode,
+      nodeIds: new Set(mode === 'all' ? [] : ids),
+      open: Boolean(mode !== 'all' && prevState?.open),
+      query: prevState?.query || '',
+    };
+  }
+  ui.alertRuleScopes = next;
+}
+
+function collectAlertRuleScopes() {
+  const scopes = ensureAlertRuleScopes();
+  const validNodeIds = ui.loaded ? new Set(ui.nodes.map(n => n.id)) : null;
+  const out = {};
+  for (const { key } of ALERT_RULE_META) {
+    const st = scopes[key];
+    const mode = ['all', 'include', 'exclude'].includes(st.mode) ? st.mode : 'all';
+    const ids = mode === 'all'
+      ? []
+      : [...st.nodeIds].filter(id => integer(id) && (!validNodeIds || validNodeIds.has(id))).sort((a, b) => a - b);
+    out[key] = { mode, node_ids: ids };
+  }
+  return out;
+}
+
+function alertScopeMatchingNodes(query) {
+  const q = text(query).toLowerCase();
+  const list = [...ui.nodes];
+  if (!q) return list;
+  return list.filter(n => [n.name, n.group_name, n.location, n.provider].join(' ').toLowerCase().includes(q));
+}
+
+function renderAlertRuleScopeItem(key) {
+  const meta = ALERT_RULE_META.find(m => m.key === key);
+  if (!meta) return;
+  const st = ensureAlertRuleScopes()[key];
+  const item = document.querySelector(`.alert-rule-item[data-alert-rule="${key}"]`);
+  if (!item) return;
+  const ruleOn = Boolean($(meta.inputId)?.checked);
+  item.classList.toggle('is-muted', !ruleOn);
+
+  const validIds = ui.loaded ? new Set(ui.nodes.map(n => n.id)) : null;
+  const activeCount = [...st.nodeIds].filter(id => integer(id) && (!validIds || validIds.has(id))).length;
+
+  const summary = item.querySelector(`[data-scope-summary="${key}"]`);
+  if (summary) {
+    if (st.mode === 'include') {
+      summary.textContent = activeCount ? `仅通知 ${activeCount} 台` : '未选机器（暂不触发）';
+      summary.className = 'badge alert-scope-summary ' + (activeCount ? 'active' : 'alert-scope-warn');
+    } else if (st.mode === 'exclude') {
+      summary.textContent = activeCount ? `排除 ${activeCount} 台` : '排除 0 台（全部生效）';
+      summary.className = 'badge alert-scope-summary ' + (activeCount ? 'alert-scope-warn' : 'neutral');
+    } else {
+      summary.textContent = '全部机器';
+      summary.className = 'badge neutral alert-scope-summary';
+    }
+  }
+
+  item.querySelectorAll(`[data-scope-rule="${key}"][data-scope-mode]`).forEach(btn => {
+    const active = btn.dataset.scopeMode === st.mode;
+    btn.classList.toggle('is-on', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+
+  const toggleBtn = item.querySelector(`[data-scope-toggle="${key}"]`);
+  const drawer = item.querySelector(`[data-scope-drawer="${key}"]`);
+  const canPick = st.mode !== 'all';
+  if (!canPick) st.open = false;
+  if (toggleBtn) {
+    toggleBtn.hidden = !canPick;
+    toggleBtn.setAttribute('aria-expanded', String(Boolean(canPick && st.open)));
+    toggleBtn.textContent = st.open ? '收起选机' : '选择机器';
+  }
+  if (drawer) drawer.hidden = !(canPick && st.open);
+
+  const desc = item.querySelector(`[data-scope-desc="${key}"]`);
+  if (desc) {
+    desc.textContent = st.mode === 'include'
+      ? '仅下方勾选的机器会发送此类通知（新增机器默认不触发）。'
+      : '默认覆盖全部机器，下方勾选的机器对此类通知保持静默免打扰。';
+  }
+
+  const searchInput = item.querySelector(`[data-scope-search="${key}"]`);
+  if (searchInput && searchInput.value !== st.query) searchInput.value = st.query;
+
+  const grid = item.querySelector(`[data-scope-grid="${key}"]`);
+  if (!grid || !canPick || !st.open) return;
+  const nodes = alertScopeMatchingNodes(st.query);
+  const frag = document.createDocumentFragment();
+  for (const n of nodes) {
+    const lbl = make('label', undefined, 'blk-sw alert-scope-chip');
+    const cb = make('input');
+    cb.type = 'checkbox';
+    cb.value = String(n.id);
+    cb.checked = st.nodeIds.has(n.id);
+    cb.dataset.scopeNodeRule = key;
+    const nameEl = make('span', text(n.name) || `机器 #${n.id}`);
+    lbl.append(cb, nameEl);
+    const metaTag = text(n.group_name) || text(n.location);
+    if (metaTag) lbl.append(make('small', metaTag, 'alert-scope-meta'));
+    frag.append(lbl);
+  }
+  if (!ui.loaded && !nodes.length && st.nodeIds.size) {
+    for (const id of [...st.nodeIds].sort((a, b) => a - b)) {
+      const lbl = make('label', undefined, 'blk-sw alert-scope-chip');
+      const cb = make('input');
+      cb.type = 'checkbox';
+      cb.value = String(id);
+      cb.checked = true;
+      cb.dataset.scopeNodeRule = key;
+      lbl.append(cb, make('span', `机器 #${id}`));
+      frag.append(lbl);
+    }
+  }
+  grid.replaceChildren(frag);
+  if (!grid.childElementCount) {
+    grid.append(make('span', ui.nodes.length ? '没有匹配搜索条件的机器。' : '暂无可选机器。', 'muted'));
   }
 }
 
-$('flux-alert-save-btn').addEventListener('click', e => busy(e.currentTarget, async () => {
-  if (!ui.fluxAlertSettings) return;
-  const { events, excluded_nodes } = ui.fluxAlertSettings;
-  const body = {
-    events: { ...events },
-    daily_hour: Number(fluxAlertHours.value),
-    excluded_nodes: { ...excluded_nodes, node_offline: selectedFluxExclusions() },
-  };
-  for (const key of fluxAlertKeys) body.events[key] = $('flux-alert-' + key).checked;
-  await api('/api/admin/flux/alerts', { body });
-  tell('转发通知配置已保存。');
-}));
-$('flux-alert-test-btn').addEventListener('click', e => busy(e.currentTarget, async () => {
-  await api('/api/admin/flux/alerts/test', { body: {} });
-  tell('转发测试通知已发送。');
-}));
-$('flux-alert-sync-btn').addEventListener('click', e => busy(e.currentTarget, async () => {
-  await api('/api/admin/flux/alerts/sync-telegram', { body: {} });
-  await loadFluxAlerts({ channelOnly: true });
-  tell('已同步探针 Telegram 机器人。');
-}));
+function renderAlertRuleScopes() {
+  for (const { key } of ALERT_RULE_META) renderAlertRuleScopeItem(key);
+}
+
+$('alert-rules-list')?.addEventListener('click', e => {
+  const modeBtn = e.target.closest('[data-scope-mode]');
+  if (modeBtn) {
+    const key = modeBtn.dataset.scopeRule;
+    const mode = modeBtn.dataset.scopeMode;
+    const st = ensureAlertRuleScopes()[key];
+    if (!st || !['all', 'include', 'exclude'].includes(mode)) return;
+    st.mode = mode;
+    st.open = mode !== 'all';
+    renderAlertRuleScopeItem(key);
+    return;
+  }
+  const togBtn = e.target.closest('[data-scope-toggle]');
+  if (togBtn) {
+    const key = togBtn.dataset.scopeToggle;
+    const st = ensureAlertRuleScopes()[key];
+    if (!st || st.mode === 'all') return;
+    st.open = !st.open;
+    renderAlertRuleScopeItem(key);
+    return;
+  }
+  const actBtn = e.target.closest('[data-scope-act]');
+  if (actBtn) {
+    const key = actBtn.dataset.scopeRule;
+    const act = actBtn.dataset.scopeAct;
+    const st = ensureAlertRuleScopes()[key];
+    if (!st) return;
+    if (act === 'all') {
+      for (const n of alertScopeMatchingNodes(st.query)) st.nodeIds.add(n.id);
+    } else if (act === 'clear') {
+      st.nodeIds.clear();
+    }
+    renderAlertRuleScopeItem(key);
+  }
+});
+
+$('alert-rules-list')?.addEventListener('change', e => {
+  const target = e.target;
+  if (!(target instanceof HTMLInputElement) || target.type !== 'checkbox') return;
+  const scopeRule = target.dataset.scopeNodeRule;
+  if (scopeRule) {
+    const id = Number(target.value);
+    const st = ensureAlertRuleScopes()[scopeRule];
+    if (st && integer(id)) {
+      if (target.checked) st.nodeIds.add(id);
+      else st.nodeIds.delete(id);
+      renderAlertRuleScopeItem(scopeRule);
+    }
+    return;
+  }
+  const meta = ALERT_RULE_META.find(m => m.inputId === target.id);
+  if (meta) renderAlertRuleScopeItem(meta.key);
+});
+
+$('alert-rules-list')?.addEventListener('input', e => {
+  const target = e.target;
+  if (!(target instanceof HTMLInputElement)) return;
+  const key = target.dataset.scopeSearch;
+  if (!key) return;
+  const st = ensureAlertRuleScopes()[key];
+  if (!st) return;
+  st.query = target.value || '';
+  renderAlertRuleScopeItem(key);
+});
 
 const fluxAuditActions = new Map([
   ['route.create', '创建链路'], ['route.update', '更新链路'], ['route.delete', '删除链路'],
@@ -8549,7 +8655,7 @@ async function loadSystemView() {
   await Promise.all([
     api('/api/admin/alerts').then(data => { if (run === ui.systemRun) renderSystemAlerts(data); }),
     api('/api/admin/backups').then(data => { if (run === ui.systemRun) renderSystemBackups(data); }),
-    ...(ui.fluxEnabled ? [loadFluxAlerts(), loadFluxAudit()] : []),
+    ...(ui.fluxEnabled ? [loadFluxAudit()] : []),
   ]);
 }
 
@@ -8602,7 +8708,6 @@ $('alert-save-btn')?.addEventListener('click', e => busy(e.currentTarget, async 
   const res = await api('/api/admin/alerts', { body: payload });
   renderSystemAlerts({ config: res.config, logs: ui.alertData?.logs || [] });
   tell('被动告警配置已保存。');
-  if (ui.fluxEnabled) await loadFluxAlerts({ channelOnly: true });
 }));
 $('alert-test-btn')?.addEventListener('click', e => busy(e.currentTarget, async () => {
   const payload = collectAlertFormPayload();

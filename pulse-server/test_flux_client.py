@@ -7,7 +7,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from flux_bridge import FluxBridgeClient, FluxBridgeError
+from flux_bridge import FluxBridgeClient, FluxBridgeError, LEGACY_FLUX_ALERTS_DISABLED_PAYLOAD
 
 
 class FluxClientTests(unittest.TestCase):
@@ -18,8 +18,6 @@ class FluxClientTests(unittest.TestCase):
     def test_wire_contract_and_cache_invalidation(self) -> None:
         payload = {'name': '机器'}
         external = {'base_url': self.origin, **payload}
-        settings = {'events': {'daily': True}}
-        telegram = {'bot_token': 'test-token', 'chat_id': -100123}
         cases = [
             (self.client.create_auto_enroll_ticket, (payload,), 'POST', '/enroll/ticket',
              {'auto_detect': True, **external}, 5),
@@ -29,10 +27,6 @@ class FluxClientTests(unittest.TestCase):
             (self.client.update_node, (12, payload), 'PUT', '/nodes/12', payload, 10),
             (self.client.probe_node, (12,), 'POST', '/nodes/12/probe', None, 45),
             (self.client.install_realm, (12,), 'POST', '/nodes/12/install-realm', None, 45),
-            (self.client.get_alerts, (), 'GET', '/alerts', None, 3),
-            (self.client.save_alerts, (settings,), 'PUT', '/alerts', settings, 3),
-            (self.client.test_alert, (), 'POST', '/alerts/test', None, 15),
-            (self.client.sync_telegram, ('test-token', -100123), 'POST', '/alerts/sync-telegram', telegram, 15),
             (self.client.list_audit, (), 'GET', '/audit?limit=200', None, 3),
             (self.client.list_audit, (7,), 'GET', '/audit?limit=7', None, 3),
         ]
@@ -54,9 +48,9 @@ class FluxClientTests(unittest.TestCase):
 
     def test_invalid_shapes_and_failed_mutation(self) -> None:
         with patch.object(self.client._opener, 'open') as send:
-            send.side_effect = [io.BytesIO(b'{}'), io.BytesIO(b'[null]'), io.BytesIO(b'[]'),
+            send.side_effect = [io.BytesIO(b'{}'), io.BytesIO(b'[null]'),
                                 io.BytesIO(b'{"nodes":[]}'), TimeoutError(), io.BytesIO(b'{"nodes":[]}')]
-            for call in (self.client.list_audit, self.client.list_audit, self.client.get_alerts):
+            for call in (self.client.list_audit, self.client.list_audit):
                 with self.assertRaises(FluxBridgeError) as error:
                     call()
                 self.assertEqual(error.exception.status, 502)
@@ -64,7 +58,16 @@ class FluxClientTests(unittest.TestCase):
             with self.assertRaises(FluxBridgeError):
                 self.client.probe_node(12)
             self.assertTrue(self.client.list_nodes()['online'])
-            self.assertEqual(send.call_count, 6)
+            self.assertEqual(send.call_count, 5)
+
+    def test_disable_legacy_alerts(self) -> None:
+        with patch.object(self.client._opener, 'open', return_value=io.BytesIO(b'{}')) as send:
+            self.assertTrue(self.client.disable_legacy_alerts())
+            req = send.call_args.args[0]
+            self.assertEqual((req.method, req.selector), ('PUT', '/api/internal/alerts'))
+            self.assertEqual(json.loads(req.data), LEGACY_FLUX_ALERTS_DISABLED_PAYLOAD)
+        with patch.object(self.client._opener, 'open', side_effect=TimeoutError()):
+            self.assertFalse(self.client.disable_legacy_alerts())
 
     def test_no_configured_origin(self) -> None:
         client = FluxBridgeClient('http://localhost', 'test-secret', '')

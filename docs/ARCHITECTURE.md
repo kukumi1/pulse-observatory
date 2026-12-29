@@ -19,7 +19,7 @@
                                 │  Pulse Forwarder (Go Static Engine, 127.0.0.1:7800)    │
                                 │   ├─ SSH 连接池 / ProxyJump · 三源端口池 · Realm 幂等下发 │
                                 │   ├─ sing-box 独立用户节点 · 5 格式订阅 · 3s 内存流量审计 │
-                                │   └─ Web SSH 终端 · 本地 ip2region · Telegram Bot/App   │
+                                │   └─ Web SSH 终端 · 本地 ip2region · 3s 内存流量审计    │
                                 └──────────────┬───────────────────────────▲─────────────┘
                                                │ SSH / ProxyJump           │ WSS 长连接
                                                ▼                           │
@@ -99,4 +99,4 @@ SQLite 传统的分页 `sqlite3_backup_step(pages=N, sleep=...)` 在源库每秒
    - `nodes`：SSH 主机、端口、跳板关系、探测能力（UDP / IPv6 / init 系统）与端口池区间，所有私钥与密码均经主密钥 `master.key` 进行 **`AES-256-GCM`** 加密存储；
    - `routes` / `route_hops`：多跳转发链路定义、入口协议族（`listen_ipv6`）、月度限额及逐跳分配端口与健康采样；
    - `singbox_users` / `subscriptions` / `subscription_users`：独立代理节点加密配置、30 天流量周期基线与客户端订阅集合独占关联；
-   - `users` / `user_recovery` / `telegram_integration` / `console_commands`：Argon2id 凭据、可选 TOTP 与恢复码、Telegram Bot 加密配置及 Web 终端持久快捷命令。
+   - `users` / `user_recovery` / `console_commands`：Argon2id 凭据、可选 TOTP 与恢复码及 Web 终端持久快捷命令。

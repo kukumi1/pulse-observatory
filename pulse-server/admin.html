@@ -598,7 +598,7 @@
           <div class="panel-head">
             <div class="panel-head-title" data-panel-toggle="sys_alert">
               <h2>探针被动告警通知</h2>
-              <p id="alert-cfg-hint" class="muted" aria-live="polite">当机器掉线/恢复、即将到期（免费机器除外）、流量配额即将耗尽/停测、IP 封锁异常或核心路由切换劣化时主动推送。</p>
+              <p id="alert-cfg-hint" class="muted" aria-live="polite">当机器掉线/恢复、即将到期（免费机器除外）、流量配额即将耗尽/停测、IP 封锁异常或核心路由切换劣化时主动推送，支持按每类规则指定生效机器或设置免打扰。</p>
             </div>
             <div class="head-actions">
               <label class="blk-sw"><input id="alert-enabled" type="checkbox" checked><span>启用告警总开关</span></label>
@@ -667,12 +667,136 @@
             </div>
           </div>
           <div class="sys-rules-bar">
-            <div class="sys-rules-checks" role="group" aria-label="订阅的告警事件类型">
-              <label class="blk-sw"><input id="alert-rule-offline" type="checkbox" checked><span>机器掉线与恢复</span></label>
-              <label class="blk-sw"><input id="alert-rule-expiry" type="checkbox" checked><span>到期前提醒（免费机器除外）</span></label>
-              <label class="blk-sw"><input id="alert-rule-traffic" type="checkbox" checked><span>流量配额预警与耗尽停测</span></label>
-              <label class="blk-sw"><input id="alert-rule-block" type="checkbox" checked><span>IP 封锁异常与恢复</span></label>
-              <label class="blk-sw"><input id="alert-rule-route" type="checkbox" checked><span>回程 / 国际中转路由变更</span></label>
+            <div class="alert-rules-head">
+              <strong>订阅的告警事件与生效机器</strong>
+              <span class="muted">每类通知可独立设置全部生效、仅通知指定机器或排除免打扰机器</span>
+            </div>
+            <div class="alert-rules-list" id="alert-rules-list" role="group" aria-label="订阅的告警事件类型">
+              <div class="alert-rule-item" data-alert-rule="node_offline">
+                <div class="alert-rule-row">
+                  <label class="blk-sw"><input id="alert-rule-offline" type="checkbox" checked><span>机器掉线与恢复</span></label>
+                  <div class="alert-rule-scope-ctrl">
+                    <span class="badge neutral alert-scope-summary" data-scope-summary="node_offline">全部机器</span>
+                    <div class="alert-scope-seg" role="group" aria-label="机器掉线与恢复生效范围">
+                      <button type="button" class="alert-scope-btn is-on" data-scope-rule="node_offline" data-scope-mode="all" aria-pressed="true">全部</button>
+                      <button type="button" class="alert-scope-btn" data-scope-rule="node_offline" data-scope-mode="include" aria-pressed="false">仅指定</button>
+                      <button type="button" class="alert-scope-btn" data-scope-rule="node_offline" data-scope-mode="exclude" aria-pressed="false">免打扰</button>
+                    </div>
+                    <button type="button" class="btn small alert-scope-toggle" data-scope-toggle="node_offline" aria-expanded="false" hidden>选择机器</button>
+                  </div>
+                </div>
+                <div class="alert-scope-drawer" data-scope-drawer="node_offline" hidden>
+                  <div class="alert-scope-bar">
+                    <span class="muted alert-scope-desc" data-scope-desc="node_offline"></span>
+                    <div class="alert-scope-tools">
+                      <input type="search" class="alert-scope-search" data-scope-search="node_offline" placeholder="搜索机器名称或分组…" autocomplete="off">
+                      <button type="button" class="btn small" data-scope-act="all" data-scope-rule="node_offline">全选</button>
+                      <button type="button" class="btn small" data-scope-act="clear" data-scope-rule="node_offline">清空</button>
+                    </div>
+                  </div>
+                  <div class="alert-scope-grid" data-scope-grid="node_offline" role="group" aria-label="机器掉线与恢复目标机器"></div>
+                </div>
+              </div>
+              <div class="alert-rule-item" data-alert-rule="expiry">
+                <div class="alert-rule-row">
+                  <label class="blk-sw"><input id="alert-rule-expiry" type="checkbox" checked><span>到期前提醒（免费机器除外）</span></label>
+                  <div class="alert-rule-scope-ctrl">
+                    <span class="badge neutral alert-scope-summary" data-scope-summary="expiry">全部机器</span>
+                    <div class="alert-scope-seg" role="group" aria-label="到期前提醒生效范围">
+                      <button type="button" class="alert-scope-btn is-on" data-scope-rule="expiry" data-scope-mode="all" aria-pressed="true">全部</button>
+                      <button type="button" class="alert-scope-btn" data-scope-rule="expiry" data-scope-mode="include" aria-pressed="false">仅指定</button>
+                      <button type="button" class="alert-scope-btn" data-scope-rule="expiry" data-scope-mode="exclude" aria-pressed="false">免打扰</button>
+                    </div>
+                    <button type="button" class="btn small alert-scope-toggle" data-scope-toggle="expiry" aria-expanded="false" hidden>选择机器</button>
+                  </div>
+                </div>
+                <div class="alert-scope-drawer" data-scope-drawer="expiry" hidden>
+                  <div class="alert-scope-bar">
+                    <span class="muted alert-scope-desc" data-scope-desc="expiry"></span>
+                    <div class="alert-scope-tools">
+                      <input type="search" class="alert-scope-search" data-scope-search="expiry" placeholder="搜索机器名称或分组…" autocomplete="off">
+                      <button type="button" class="btn small" data-scope-act="all" data-scope-rule="expiry">全选</button>
+                      <button type="button" class="btn small" data-scope-act="clear" data-scope-rule="expiry">清空</button>
+                    </div>
+                  </div>
+                  <div class="alert-scope-grid" data-scope-grid="expiry" role="group" aria-label="到期前提醒目标机器"></div>
+                </div>
+              </div>
+              <div class="alert-rule-item" data-alert-rule="traffic">
+                <div class="alert-rule-row">
+                  <label class="blk-sw"><input id="alert-rule-traffic" type="checkbox" checked><span>流量配额预警与耗尽停测</span></label>
+                  <div class="alert-rule-scope-ctrl">
+                    <span class="badge neutral alert-scope-summary" data-scope-summary="traffic">全部机器</span>
+                    <div class="alert-scope-seg" role="group" aria-label="流量配额预警生效范围">
+                      <button type="button" class="alert-scope-btn is-on" data-scope-rule="traffic" data-scope-mode="all" aria-pressed="true">全部</button>
+                      <button type="button" class="alert-scope-btn" data-scope-rule="traffic" data-scope-mode="include" aria-pressed="false">仅指定</button>
+                      <button type="button" class="alert-scope-btn" data-scope-rule="traffic" data-scope-mode="exclude" aria-pressed="false">免打扰</button>
+                    </div>
+                    <button type="button" class="btn small alert-scope-toggle" data-scope-toggle="traffic" aria-expanded="false" hidden>选择机器</button>
+                  </div>
+                </div>
+                <div class="alert-scope-drawer" data-scope-drawer="traffic" hidden>
+                  <div class="alert-scope-bar">
+                    <span class="muted alert-scope-desc" data-scope-desc="traffic"></span>
+                    <div class="alert-scope-tools">
+                      <input type="search" class="alert-scope-search" data-scope-search="traffic" placeholder="搜索机器名称或分组…" autocomplete="off">
+                      <button type="button" class="btn small" data-scope-act="all" data-scope-rule="traffic">全选</button>
+                      <button type="button" class="btn small" data-scope-act="clear" data-scope-rule="traffic">清空</button>
+                    </div>
+                  </div>
+                  <div class="alert-scope-grid" data-scope-grid="traffic" role="group" aria-label="流量配额预警目标机器"></div>
+                </div>
+              </div>
+              <div class="alert-rule-item" data-alert-rule="block">
+                <div class="alert-rule-row">
+                  <label class="blk-sw"><input id="alert-rule-block" type="checkbox" checked><span>IP 封锁异常与恢复</span></label>
+                  <div class="alert-rule-scope-ctrl">
+                    <span class="badge neutral alert-scope-summary" data-scope-summary="block">全部机器</span>
+                    <div class="alert-scope-seg" role="group" aria-label="IP 封锁异常生效范围">
+                      <button type="button" class="alert-scope-btn is-on" data-scope-rule="block" data-scope-mode="all" aria-pressed="true">全部</button>
+                      <button type="button" class="alert-scope-btn" data-scope-rule="block" data-scope-mode="include" aria-pressed="false">仅指定</button>
+                      <button type="button" class="alert-scope-btn" data-scope-rule="block" data-scope-mode="exclude" aria-pressed="false">免打扰</button>
+                    </div>
+                    <button type="button" class="btn small alert-scope-toggle" data-scope-toggle="block" aria-expanded="false" hidden>选择机器</button>
+                  </div>
+                </div>
+                <div class="alert-scope-drawer" data-scope-drawer="block" hidden>
+                  <div class="alert-scope-bar">
+                    <span class="muted alert-scope-desc" data-scope-desc="block"></span>
+                    <div class="alert-scope-tools">
+                      <input type="search" class="alert-scope-search" data-scope-search="block" placeholder="搜索机器名称或分组…" autocomplete="off">
+                      <button type="button" class="btn small" data-scope-act="all" data-scope-rule="block">全选</button>
+                      <button type="button" class="btn small" data-scope-act="clear" data-scope-rule="block">清空</button>
+                    </div>
+                  </div>
+                  <div class="alert-scope-grid" data-scope-grid="block" role="group" aria-label="IP 封锁异常目标机器"></div>
+                </div>
+              </div>
+              <div class="alert-rule-item" data-alert-rule="route">
+                <div class="alert-rule-row">
+                  <label class="blk-sw"><input id="alert-rule-route" type="checkbox" checked><span>回程 / 国际中转路由变更</span></label>
+                  <div class="alert-rule-scope-ctrl">
+                    <span class="badge neutral alert-scope-summary" data-scope-summary="route">全部机器</span>
+                    <div class="alert-scope-seg" role="group" aria-label="回程路由变更生效范围">
+                      <button type="button" class="alert-scope-btn is-on" data-scope-rule="route" data-scope-mode="all" aria-pressed="true">全部</button>
+                      <button type="button" class="alert-scope-btn" data-scope-rule="route" data-scope-mode="include" aria-pressed="false">仅指定</button>
+                      <button type="button" class="alert-scope-btn" data-scope-rule="route" data-scope-mode="exclude" aria-pressed="false">免打扰</button>
+                    </div>
+                    <button type="button" class="btn small alert-scope-toggle" data-scope-toggle="route" aria-expanded="false" hidden>选择机器</button>
+                  </div>
+                </div>
+                <div class="alert-scope-drawer" data-scope-drawer="route" hidden>
+                  <div class="alert-scope-bar">
+                    <span class="muted alert-scope-desc" data-scope-desc="route"></span>
+                    <div class="alert-scope-tools">
+                      <input type="search" class="alert-scope-search" data-scope-search="route" placeholder="搜索机器名称或分组…" autocomplete="off">
+                      <button type="button" class="btn small" data-scope-act="all" data-scope-rule="route">全选</button>
+                      <button type="button" class="btn small" data-scope-act="clear" data-scope-rule="route">清空</button>
+                    </div>
+                  </div>
+                  <div class="alert-scope-grid" data-scope-grid="route" role="group" aria-label="回程路由变更目标机器"></div>
+                </div>
+              </div>
             </div>
             <div class="sys-thresholds">
               <label class="field">
@@ -718,54 +842,6 @@
             </table>
           </div>
           <div id="alert-logs-empty" class="empty" hidden></div>
-          </div>
-        </section>
-        <section class="panel sys-card panel-collapsible" id="flux-alert-panel" aria-label="转发业务通知" data-collapse-panel="flux_alert" hidden>
-          <div class="panel-head">
-            <div class="panel-head-title" data-panel-toggle="flux_alert">
-              <h2>转发业务通知</h2>
-              <p class="muted" id="flux-alert-status" role="status">正在读取 Telegram 推送通道…</p>
-            </div>
-            <div class="head-actions">
-              <button id="flux-alert-test-btn" class="btn" type="button" disabled>发送测试通知</button>
-              <button id="flux-alert-save-btn" class="btn primary" type="button" disabled>保存转发通知</button>
-              <button type="button" class="btn panel-toggle-btn" data-panel-toggle="flux_alert" aria-expanded="false" aria-controls="panel-body-flux_alert"><span>展开</span><i class="panel-chevron" aria-hidden="true"></i></button>
-            </div>
-          </div>
-          <div class="panel-body" id="panel-body-flux_alert" hidden>
-            <div id="flux-alert-settings" hidden>
-              <div class="sys-subpanel">
-                <div class="sys-sub-head">
-                  <div class="sys-sub-title">
-                    <strong>Telegram 推送通道</strong>
-                    <span class="badge neutral" id="flux-alert-binding"></span>
-                    <span class="muted" id="flux-alert-bot"></span>
-                  </div>
-                  <button type="button" class="btn" id="flux-alert-sync-btn" hidden>⚡ 一键同步复用上方探针 Telegram 机器人</button>
-                </div>
-                <p class="muted" id="flux-alert-sync-hint"></p>
-              </div>
-              <div class="sys-cfg-grid">
-                <div class="sys-subpanel">
-                  <strong>链路与代理节点</strong>
-                  <label class="blk-sw"><input type="checkbox" id="flux-alert-route_down"><span>链路失效 / 恢复</span></label>
-                  <label class="blk-sw"><input type="checkbox" id="flux-alert-quota"><span>链路与代理节点流量预警 / 耗尽</span></label>
-                  <label class="blk-sw"><input type="checkbox" id="flux-alert-expiry"><span>代理节点（sing-box）即将到期 / 已过期</span></label>
-                </div>
-                <div class="sys-subpanel">
-                  <strong>机器状态与日报</strong>
-                  <label class="blk-sw"><input type="checkbox" id="flux-alert-node_offline"><span>转发机器离线 / 恢复</span></label>
-                  <details class="flux-exclusions">
-                    <summary id="flux-alert-exclusion-count">选择免打扰机器</summary>
-                    <div class="sys-rules-checks" id="flux-alert-excluded" role="group" aria-label="免打扰机器"></div>
-                  </details>
-                  <div class="sys-sub-head">
-                    <label class="blk-sw"><input type="checkbox" id="flux-alert-daily"><span>每日转发汇总日报</span></label>
-                    <label class="field sys-inline-field"><span>发送时间（北京时间）</span><select id="flux-alert-daily-hour"></select></label>
-                  </div>
-                </div>
-              </div>
-            </div>
           </div>
         </section>
         <section class="panel sys-card panel-collapsible" id="flux-audit-panel" aria-label="转发审计日志" data-collapse-panel="flux_audit" hidden>

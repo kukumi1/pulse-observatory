@@ -57,7 +57,7 @@
             flush_interval -1
         }
     }
-    @adminAllowed path /admin /admin.js /admin.css /favicon.svg /favicon.ico /api/admin/* /fl/* /sub/* /uninstall.sh /enroll.sh /api/enroll/* /api/agent/* /telegram /telegram/* /api/telegram/*
+    @adminAllowed path /admin /admin.js /admin.css /favicon.svg /favicon.ico /api/admin/* /fl/* /sub/* /uninstall.sh /enroll.sh /api/enroll/* /api/agent/*
     handle @adminAllowed {
         reverse_proxy app:8080
     }

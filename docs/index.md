@@ -35,7 +35,7 @@ features:
   - title: AI 运维 (原生 MCP)
     details: 内置远程 HTTP 与本地 stdio MCP Server，让 Claude、Codex、Cursor、Antigravity 智能选机、建转发与受控 SSH 排障。
     link: /OPERATIONS#mcp-智能接入
-  - title: 流量熔断、TG 管理与双库热备
-    details: 支持三种流量计费口径、周期用量校准与超额停测速；内置 Telegram 中文 Bot / Mini App 与双库无锁自动备份。
+  - title: 流量熔断、分机告警与双库热备
+    details: 支持三种流量计费口径、周期用量校准与超额停测速；探针 Telegram / Webhook 告警支持按规则指定机器，并内置双库无锁自动备份。
     link: /ALERTS#探针被动告警与-hmac-webhook
 ---

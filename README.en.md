@@ -105,7 +105,7 @@ docker compose pull && docker compose up -d
 | **Multi-Hop Realm Forwarding** | Arbitrary-hop TCP / UDP chains, 3-source NAT port-pool collision avoidance, IPv6 single-stack/mapped entries, last-hop `tcpdump` verification, and 5m drift healing |
 | **Isolated sing-box Nodes** | 8 protocols (`SS2022`, `VLESS Reality`, `AnyTLS`, `Hysteria2`, `TUIC`, `Trojan`, `VMess`) isolated per Linux user, native IPv4 / IPv6 / dual-stack, and batch operations |
 | **Subscriptions & Live Audit** | 5 subscription formats (Clash / Mihomo, v2rayN, Shadowrocket, Loon, QX); memory-only 3s connection audit with offline `ip2region` geolocation |
-| **Web SSH & Telegram Ops** | Browser terminal with secondary password/TOTP lock, ProxyJump, and saved snippets; Telegram alerts, interactive Bot menu, and Mini App |
+| **Web SSH & Scoped Alerts** | Browser terminal with secondary password/TOTP lock, ProxyJump, and saved snippets; unified Pulse Telegram & HMAC Webhook alerts with per-rule node selection |
 | **AI Operations (Native MCP)** | Built-in remote Streamable HTTP and zero-dependency `stdio` MCP server for Claude Code, Codex, Cursor, and Antigravity with guarded node SSH |
 
 The probe server and node agent run purely on the Python 3.11+ standard library (zero third-party `pip` packages), paired with a static Go forwarding engine and static `musl` builds of Realm. Relay and proxy services run as independent native system daemons on managed nodes—restarting or upgrading the panel never interrupts active traffic, and public dashboard endpoints never serialize real server IPs or renewal dates.
@@ -139,7 +139,7 @@ Visit the **[Pulse Observatory Documentation Site](https://kukumi1.github.io/pul
 | **[Views & Network Observability](https://kukumi1.github.io/pulse-observatory/OBSERVATIONS)** | Public dashboard views, 9-tab node details, unified latency governance, route tracing, traffic ledger calibration, and quota cutoff |
 | **[Realm Forwarding & Web SSH](https://kukumi1.github.io/pulse-observatory/FORWARDER)** | Multi-hop relay orchestration, 3-source NAT port allocation, last-hop packet verification, memory-only traffic audit, and Web SSH |
 | **[sing-box Nodes & Subscriptions](https://kukumi1.github.io/pulse-observatory/SINGBOX)** | Per-user isolated 8-protocol nodes, IPv6 / dual-stack & NAT endpoints, batch management, non-destructive external adoption, and 5-format subscriptions |
-| **[Alerts & Telegram Management](https://kukumi1.github.io/pulse-observatory/ALERTS)** | 6 probe alert types, signed HMAC webhooks, one-click forwarder notification sync, Telegram interactive Bot, and Mini App |
+| **[Alerts & Notifications](https://kukumi1.github.io/pulse-observatory/ALERTS)** | 6 probe alert types, per-rule allowlist/mute node selection, Telegram Bot, and signed HMAC webhooks |
 | **[Architecture](https://kukumi1.github.io/pulse-observatory/ARCHITECTURE)** | Dual-engine topology, single-port transparent proxy, dual-domain isolation, key engineering decisions, and dual SQLite schema |
 | **[Roadmap & Limitations](https://kukumi1.github.io/pulse-observatory/ROADMAP)** | Design trade-offs, operational boundaries, and upcoming milestones |
 

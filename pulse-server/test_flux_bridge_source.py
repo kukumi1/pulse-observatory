@@ -16,7 +16,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, closing, redirect_stderr, redirect_stdout
 from http.client import HTTPMessage
 from http.cookiejar import CookieJar
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,7 +28,10 @@ from urllib.parse import parse_qs, quote, urlsplit
 import agent
 import server
 from traffic_ledger import TEST_KEYS
-from flux_bridge import FluxBridgeClient, FluxBridgeError, reconcile_flux_links
+from flux_bridge import (
+    FluxBridgeClient, FluxBridgeError, LEGACY_FLUX_ALERTS_DISABLED_PAYLOAD,
+    purge_legacy_flux_telegram, reconcile_flux_links,
+)
 
 
 SECRET = 'test-bridge-secret'
@@ -380,13 +383,13 @@ class FluxBridgeTests(unittest.TestCase):
         js = self.request('/admin.js')['source']
         self.assertNotRegex(js, r'\sstyle\s*=|\.style\.\w+\s*=')
         self.assertNotIn('data-view="fl-settings"', html)
-        for removed in ('flux-settings-bar', 'fluxSubtab', 'enroll-mode-bar', 'flux-enroll-form'):
+        for removed in ('flux-settings-bar', 'fluxSubtab', 'enroll-mode-bar', 'flux-enroll-form',
+                        'flux-alert-panel', 'flux-alert-sync-btn', 'renderFluxChannel'):
             self.assertNotIn(removed, html + js)
         self.assertNotIn('SSH 与端口池</button>', html)
         self.assertIn('pulse:open-nodes', js)
         self.assertIn('time(entry.ts ?? entry.at ?? entry.created_at ?? entry.timestamp)', js)
-        self.assertIn('channel.bound_user_id || channel.chat_id', js)
-        for panel in ('sys_alert', 'flux_alert', 'flux_audit', 'sys_backup'):
+        for panel in ('sys_alert', 'flux_audit', 'sys_backup'):
             self.assertIn(f'data-collapse-panel="{panel}"', html)
             self.assertIn(f'id="panel-body-{panel}"', html)
         self.request('/')
@@ -665,33 +668,46 @@ class FluxBridgeTests(unittest.TestCase):
             self.assertEqual([r[0] for r in c.execute("SELECT action FROM audit_events WHERE action LIKE 'flux_ssh_%' ORDER BY id")],
                              ['flux_ssh_deploy', 'flux_ssh_deploy', 'flux_ssh_attach'])
 
-    def test_telegram_sync_and_audit_redaction(self) -> None:
-        path = '/api/admin/flux/alerts'
-        self.request(path, status=401)
+    def test_legacy_flux_alerts_removed_and_purge_cleanup(self) -> None:
+        self.request('/api/admin/flux/alerts', status=401)
         self.login()
-        self.assertFalse(self.request(path)['pulse_telegram_ready'])
-        settings = {'events': {'route_down': True, 'daily': False}, 'daily_hour': 7,
-                    'excluded_nodes': {'node_offline': [12]}}
-        self.assertEqual(self.request(path, settings)['settings'], settings)
-        self.assertEqual(self.request(path + '/test', {}), {'ok': True})
+        self.request('/api/admin/flux/alerts', status=404)
+        self.request('/api/admin/flux/alerts', {'events': {'daily': True}}, status=404)
+        self.request('/api/admin/flux/alerts/test', {}, status=404)
+        self.request('/api/admin/flux/alerts/sync-telegram', {}, status=404)
+
         bot = '123456789:TestBotTokenabcdefghijklmnop'
-        for chat in ('@channel', '-10012345678', '100010001'):
-            self.request('/api/admin/alerts', {'telegram': {'chat_id': chat, 'bot_token': bot}})
-            current = self.request(path)
-            self.assertEqual(current['pulse_chat_id'], chat)
-            self.assertNotIn(bot, json.dumps(current))
-            if chat.startswith('@'):
-                self.assertFalse(current['pulse_telegram_ready'])
-                self.request(path + '/sync-telegram', {}, 400)
-                continue
-            self.assertTrue(current['pulse_telegram_ready'])
-            synced = self.request(path + '/sync-telegram', {})
-            self.assertEqual(self.mock.telegram, {'bot_token': bot, 'chat_id': int(chat), 'bound': True})
-            self.assertTrue(synced['telegram']['bound'])
-            self.assertNotIn(bot, json.dumps(synced))
+        self.mock.telegram = {'bot_token': bot, 'chat_id': 100010001, 'bound': True}
         entries = self.request('/api/admin/flux/audit')['entries']
         self.assertEqual(entries[0]['action'], 'route.apply')
         self.assertNotIn(bot, json.dumps(entries))
+
+        # Verify legacy forwarder Telegram credentials and alert events are purged & silenced.
+        fwd_dir = Path(self.srv.db).parent / 'forwarder'
+        fwd_dir.mkdir(parents=True, exist_ok=True)
+        fwd_db = fwd_dir / 'fluxlite.db'
+        import sqlite3 as _sqlite3
+        with closing(_sqlite3.connect(str(fwd_db))) as fconn:
+            fconn.execute('CREATE TABLE telegram_integration (id INTEGER PRIMARY KEY CHECK(id=1), config BLOB NOT NULL)')
+            fconn.execute('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+            fconn.execute('INSERT INTO telegram_integration(id, config) VALUES(1, ?)', (b'encrypted-bot-blob',))
+            fconn.execute(
+                "INSERT INTO settings(key, value) VALUES('alerts', ?)",
+                (json.dumps({'events': {'node_offline': True, 'route_down': True, 'quota': True, 'expiry': True, 'daily': True}}),),
+            )
+            fconn.commit()
+        self.srv._silence_legacy_flux_notifications()
+        self.assertTrue(self.srv._flux_legacy_alerts_silenced)
+        self.assertEqual(self.mock.settings, LEGACY_FLUX_ALERTS_DISABLED_PAYLOAD)
+        with closing(_sqlite3.connect(str(fwd_db))) as fconn:
+            self.assertEqual(fconn.execute('SELECT COUNT(*) FROM telegram_integration').fetchone()[0], 0)
+            saved_alerts = json.loads(fconn.execute("SELECT value FROM settings WHERE key='alerts'").fetchone()[0])
+            self.assertEqual(saved_alerts, LEGACY_FLUX_ALERTS_DISABLED_PAYLOAD)
+        # Re-running purge on clean DB is a safe no-op.
+        res2 = purge_legacy_flux_telegram(forwarder_db=fwd_db)
+        self.assertTrue(res2['found'])
+        self.assertFalse(res2['telegram_cleared'])
+        self.assertTrue(res2['alerts_disabled'])
 
     def test_machine_lifecycle(self) -> None:
         """Sync changes, refuse destructive conflicts, then delete both records and the link."""

@@ -26,11 +26,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from alerts import (  # noqa: E402
+    ALERT_RULE_KEYS,
     evaluate_periodic_alerts,
     is_free_node_price,
     load_alert_config,
     mask_secret,
     redact_alert_config,
+    rule_allows_node,
     validate_alert_config,
     validate_webhook_url,
 )
@@ -339,6 +341,149 @@ class OpsFeaturesTest(unittest.TestCase):
         self.assertTrue(any('封锁检测异常' in t for t in titles))
         self.assertTrue(any('封锁检测恢复正常' in t for t in titles))
         self.assertTrue(any('路由劣化告警' in t for t in titles))
+
+    def test_alert_rule_scopes_validation_and_filtering(self) -> None:
+        with self.assertRaises(ValueError):
+            validate_alert_config({'rule_scopes': {'node_offline': {'mode': 'bad', 'node_ids': []}}}, {}, allow_loopback=True)
+        with self.assertRaises(ValueError):
+            validate_alert_config({'rule_scopes': {'node_offline': {'mode': 'include', 'node_ids': [True]}}}, {}, allow_loopback=True)
+        with self.assertRaises(ValueError):
+            validate_alert_config({'rule_scopes': {'unknown_rule': {'mode': 'all', 'node_ids': []}}}, {}, allow_loopback=True)
+
+        norm = validate_alert_config(
+            {
+                'rule_scopes': {
+                    'node_offline': {'mode': 'include', 'node_ids': [5, 2, 5]},
+                    'expiry': {'mode': 'exclude', 'node_ids': [3, 1]},
+                    'route': {'mode': 'all', 'node_ids': [9]},
+                }
+            },
+            {},
+            allow_loopback=True,
+        )
+        self.assertEqual(norm['rule_scopes']['node_offline'], {'mode': 'include', 'node_ids': [2, 5]})  # type: ignore[index]
+        self.assertEqual(norm['rule_scopes']['expiry'], {'mode': 'exclude', 'node_ids': [1, 3]})  # type: ignore[index]
+        self.assertEqual(norm['rule_scopes']['route'], {'mode': 'all', 'node_ids': []})  # type: ignore[index]
+        for k in ALERT_RULE_KEYS:
+            self.assertIn(k, norm['rule_scopes'])  # type: ignore[operator]
+        self.assertTrue(rule_allows_node(norm, 'node_offline', 2))
+        self.assertFalse(rule_allows_node(norm, 'node_offline', 3))
+        self.assertTrue(rule_allows_node(norm, 'expiry', 2))
+        self.assertFalse(rule_allows_node(norm, 'expiry', 1))
+        self.assertTrue(rule_allows_node(norm, 'node_offline', None))
+
+        # Omitting rule_scopes on partial update keeps existing per-rule scopes intact.
+        preserved = validate_alert_config({'cooldown_sec': 900}, norm, allow_loopback=True)
+        self.assertEqual(preserved['rule_scopes'], norm['rule_scopes'])
+
+        today = dt.date(2026, 12, 10)
+        exp_7d = (today + dt.timedelta(days=7)).isoformat()
+        nid_a, tok_a = self._create_enrolled_node('Scope-A', last_seen_offset=0, expires_at=exp_7d, auto_renew=False, price='$3 / 月')
+        nid_b, tok_b = self._create_enrolled_node('Scope-B', last_seen_offset=0, expires_at=exp_7d, auto_renew=False, price='$4 / 月')
+
+        bot_tok = '123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi'
+        code, _, raw = _req(
+            self.base_url,
+            '/api/admin/alerts',
+            method='POST',
+            cookie=self.cookie,
+            body={
+                'enabled': True,
+                'telegram': {'enabled': True, 'bot_token': bot_tok, 'chat_id': '100010001'},
+                'rules': {'node_offline': True, 'expiry': True, 'traffic': True, 'block': True, 'route': True},
+                'rule_scopes': {
+                    'node_offline': {'mode': 'include', 'node_ids': [nid_a]},
+                    'expiry': {'mode': 'exclude', 'node_ids': [nid_a]},
+                    'traffic': {'mode': 'include', 'node_ids': [nid_b]},
+                    'block': {'mode': 'exclude', 'node_ids': [nid_a]},
+                    'route': {'mode': 'include', 'node_ids': [nid_a]},
+                },
+                'offline_grace_sec': 120,
+                'expiry_days': 7,
+                'cooldown_sec': 60,
+            },
+        )
+        self.assertEqual(code, 200)
+        saved_cfg = json.loads(raw)['config']
+        self.assertEqual(saved_cfg['rule_scopes']['node_offline'], {'mode': 'include', 'node_ids': [nid_a]})
+        self.assertEqual(saved_cfg['rule_scopes']['expiry'], {'mode': 'exclude', 'node_ids': [nid_a]})
+
+        now = int(time.time())
+        started_old = now - 600
+        day_str = dt.datetime.fromtimestamp(now, tz=dt.timezone(dt.timedelta(hours=8))).strftime('%Y-%m-%d')
+        tcfg = json.dumps({'limit_bytes': 10 * (1024 ** 3), 'mode': 'both', 'reset_mode': 'day', 'reset_day': 1, 'warn_pct': 80})
+        with self.srv.connection() as c:
+            c.execute('BEGIN IMMEDIATE')
+            for nid in (nid_a, nid_b):
+                c.execute('UPDATE nodes SET traffic_config_json=? WHERE id=?', (tcfg, nid))
+                c.execute(
+                    'INSERT INTO node_traffic_daily(node_id,day_date,rx_bytes,tx_bytes,updated_at) VALUES(?,?,?,?,?)',
+                    (nid, day_str, 6 * (1024 ** 3), 5 * (1024 ** 3), now),
+                )
+            q1 = evaluate_periodic_alerts(c, self.srv.alert_dispatcher, online_seconds=95, server_started_at=started_old, now=now, today=today)
+        self.assertEqual(q1['expiry'], 1)
+        self.assertEqual(q1['traffic_exhausted'], 1)
+
+        # Adding Scope-A into expiry allowlist later on the same day still fires Scope-A's reminder.
+        code, _, _ = _req(
+            self.base_url,
+            '/api/admin/alerts',
+            method='POST',
+            cookie=self.cookie,
+            body={'rule_scopes': {'expiry': {'mode': 'include', 'node_ids': [nid_a]}}},
+        )
+        self.assertEqual(code, 200)
+        with self.srv.connection() as c:
+            c.execute('BEGIN IMMEDIATE')
+            q_exp2 = evaluate_periodic_alerts(c, self.srv.alert_dispatcher, online_seconds=95, server_started_at=started_old, now=now + 5, today=today)
+        self.assertEqual(q_exp2['expiry'], 1)
+
+        # Both go offline and recover: only Scope-A emits offline + recovery.
+        with self.srv.connection() as c:
+            c.execute('BEGIN IMMEDIATE')
+            c.execute('UPDATE nodes SET last_seen=? WHERE id IN (?,?)', (now - 130, nid_a, nid_b))
+            evaluate_periodic_alerts(c, self.srv.alert_dispatcher, online_seconds=95, server_started_at=started_old, now=now + 10, today=today)
+            q_off = evaluate_periodic_alerts(c, self.srv.alert_dispatcher, online_seconds=95, server_started_at=started_old, now=now + 70, today=today)
+            c.execute('UPDATE nodes SET last_seen=? WHERE id IN (?,?)', (now + 120, nid_a, nid_b))
+            q_rec = evaluate_periodic_alerts(c, self.srv.alert_dispatcher, online_seconds=95, server_started_at=started_old, now=now + 125, today=today)
+        self.assertEqual(q_off['offline'], 1)
+        self.assertEqual(q_rec['recovery'], 1)
+
+        # Block checks: Scope-A is excluded, Scope-B fires alert + recovery.
+        bad_blk = {'families': [{'family': 4, 'targets': [{'name': '成都电信', 'ip': '1.2.3.4', 'port': 80, 'icmp_loss': 0, 'tcp_ok': 0, 'tcp_total': 4}]}]}
+        good_blk = {'families': [{'family': 4, 'targets': [{'name': '成都电信', 'ip': '1.2.3.4', 'port': 80, 'icmp_loss': 0, 'tcp_ok': 4, 'tcp_total': 4}]}]}
+        for tok in (tok_a, tok_b):
+            self.assertEqual(_req(self.base_url, '/api/agent/block-check', method='POST', token=tok, body=bad_blk)[0], 200)
+            self.assertEqual(_req(self.base_url, '/api/agent/block-check', method='POST', token=tok, body=good_blk)[0], 200)
+
+        # Route changes: Scope-A is included, Scope-B is omitted.
+        with self.srv.connection() as c:
+            c.execute('BEGIN IMMEDIATE')
+            tid = c.execute(
+                "INSERT INTO observation_targets(name,category,region,carrier,host,port,trace_enabled,enabled,protocol,interval_sec,sort_order,created_at) "
+                "VALUES('四川电信','cn','四川','电信','198.51.100.1',443,1,1,'tcp',60,1,?) RETURNING id",
+                (now,),
+            ).fetchone()[0]
+        tr1 = {'latencies': [], 'traces': [{'target_id': tid, 'direction': 'return', 'protocol': 'tcp', 'family': 'ipv4', 'measured_at': now, 'route_label': '电信 CN2 GIA', 'hops': [{'hop': 1, 'ip': '198.51.100.1', 'asn': 4809, 'org': 'CN2', 'rtt_ms': 10.0}]}]}
+        tr2 = {'latencies': [], 'traces': [{'target_id': tid, 'direction': 'return', 'protocol': 'tcp', 'family': 'ipv4', 'measured_at': now + 60, 'route_label': '电信 163', 'hops': [{'hop': 1, 'ip': '198.51.100.2', 'asn': 4134, 'org': '163', 'rtt_ms': 90.0}]}]}
+        for tok in (tok_a, tok_b):
+            self.assertEqual(_req(self.base_url, '/api/agent/observations', method='POST', token=tok, body=tr1)[0], 200)
+            self.assertEqual(_req(self.base_url, '/api/agent/observations', method='POST', token=tok, body=tr2)[0], 200)
+
+        self.srv.alert_dispatcher.flush(timeout=5.0)
+        titles = [r['json']['text'].splitlines()[0] for r in self.sink.requests]  # type: ignore[index]
+        self.assertTrue(any('机器即将到期 · Scope-B' in t for t in titles), titles)
+        self.assertTrue(any('机器即将到期 · Scope-A' in t for t in titles), titles)
+        self.assertTrue(any('流量已耗尽并自动停测 · Scope-B' in t for t in titles), titles)
+        self.assertFalse(any('流量已耗尽并自动停测 · Scope-A' in t for t in titles), titles)
+        self.assertTrue(any('机器掉线告警 · Scope-A' in t for t in titles), titles)
+        self.assertTrue(any('机器恢复上线 · Scope-A' in t for t in titles), titles)
+        self.assertFalse(any('机器掉线告警 · Scope-B' in t for t in titles), titles)
+        self.assertTrue(any('IPv4 封锁检测异常 · Scope-B' in t for t in titles), titles)
+        self.assertTrue(any('IPv4 封锁检测恢复正常 · Scope-B' in t for t in titles), titles)
+        self.assertFalse(any('封锁检测异常 · Scope-A' in t for t in titles), titles)
+        self.assertTrue(any('路由劣化告警 · Scope-A' in t for t in titles), titles)
+        self.assertFalse(any('路由劣化告警 · Scope-B' in t for t in titles), titles)
 
     def test_batch_operations_and_version_check(self) -> None:
         latest = self.srv.latest_agent_version

@@ -336,6 +336,10 @@ EOF
 
 systemctl daemon-reload
 if [ -f "/etc/systemd/system/${FWD_SERVICE_NAME}.service" ]; then
+  if [ -f "${DATA_DIR}/forwarder/fluxlite.db" ]; then
+    systemctl stop "${FWD_SERVICE_NAME}.service" 2>/dev/null || true
+    su -s /bin/sh pulse -c "PYTHONPATH='${APP_DIR}/app' python3 -c \"import sys; from flux_bridge import purge_legacy_flux_telegram; purge_legacy_flux_telegram(forwarder_db=sys.argv[1])\" '${DATA_DIR}/forwarder/fluxlite.db'" 2>/dev/null || true
+  fi
   systemctl enable --now "${FWD_SERVICE_NAME}.service"
   systemctl restart "${FWD_SERVICE_NAME}.service"
 fi
@@ -373,7 +377,7 @@ if [ -n "$DOMAIN" ]; then
             flush_interval -1
         }
     }
-    @fluxRoutes path /fl/* /sub/* /uninstall.sh /api/enroll/key /api/enroll/realm /api/enroll/report /api/agent/ws /api/agent/binary /telegram /telegram/* /api/telegram/*
+    @fluxRoutes path /fl/* /sub/* /uninstall.sh /api/enroll/key /api/enroll/realm /api/enroll/report /api/agent/ws /api/agent/binary
     handle @fluxRoutes {
         reverse_proxy ${LISTEN}
     }"

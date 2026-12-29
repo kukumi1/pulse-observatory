@@ -105,7 +105,7 @@ docker compose pull && docker compose up -d
 | **Realm 多跳转发** | 支持 TCP / UDP 任意跳数串联、NAT 三源端口池避让、IPv6 单栈/映射入口、末跳抓包验证与 5 分钟漂移自愈 |
 | **sing-box 代理节点** | 8 种主流协议每节点独立系统用户隔离，原生支持 IPv4 / IPv6 / 双栈与 NAT 映射，支持批量续期、调额与删除 |
 | **订阅与流量审计** | 一键生成 Clash / Mihomo、v2rayN、Shadowrocket、Loon、QX 订阅；3 秒内存审计连接日志与离线 IP 归属地 |
-| **Web SSH 与 TG 管理** | 浏览器终端支持二次密码/TOTP 解锁、ProxyJump 跳板与快捷命令；支持 Telegram 告警、中文交互 Bot 与 Mini App |
+| **Web SSH 与分机告警** | 浏览器终端支持二次密码/TOTP 解锁、ProxyJump 跳板与快捷命令；统一由探针发送 Telegram / HMAC Webhook 告警并支持按规则指定机器 |
 | **AI 运维 (MCP)** | 原生内置远程 HTTP 与本地 `stdio` MCP Server，直连 Claude、Codex、Cursor、Antigravity 智能选机、编排转发与受控 SSH 排障 |
 
 探针主核与被控 Agent 基于 Python 3.11+ 标准库构建（零第三方 `pip` 依赖），内置转发引擎采用 Go 静态二进制与静态 `musl` 版 Realm。受控机器上的转发与代理服务均作为系统原生守护进程独立运行，面板重启或升级不会中断已有连接；公开前台接口零真实 IP、零到期时间暴露。
@@ -139,7 +139,7 @@ claude mcp add --transport http pulse-observatory "https://admin.example.com/api
 | **[探针视图与网络观测](https://kukumi1.github.io/pulse-observatory/OBSERVATIONS)** | 四大公开视图、单机 9 维详情、延迟任务管控、路由追踪与质量检测、永久流量账本校准与超额熔断 |
 | **[Realm 多跳转发与 Web 终端](https://kukumi1.github.io/pulse-observatory/FORWARDER)** | 多跳链路编排、NAT 三源端口自动分配、末跳抓包验证、实时内存流量审计与 Web SSH 终端 |
 | **[sing-box 节点与客户端订阅](https://kukumi1.github.io/pulse-observatory/SINGBOX)** | 8 协议独立隔离节点、IPv6 / 双栈与 NAT 入口、批量选择运维、外部节点无损接管与 5 格式订阅 |
-| **[告警中心与 Telegram 管理](https://kukumi1.github.io/pulse-observatory/ALERTS)** | 6 类探针被动告警、HMAC Webhook、转发通知一键同步、Telegram 中文 Bot 与 Mini App 面板 |
+| **[告警中心与通知管理](https://kukumi1.github.io/pulse-observatory/ALERTS)** | 6 类探针被动告警、按规则独立指定机器/免打扰、Telegram Bot 与 HMAC Webhook 双通道投递 |
 | **[架构说明](https://kukumi1.github.io/pulse-observatory/ARCHITECTURE)** | 双核协同架构、单端口透明代理、前后台双域隔离、核心工程设计决策与 SQLite 双库模型 |
 | **[路线图与限制](https://kukumi1.github.io/pulse-observatory/ROADMAP)** | 设计取舍、已知运行边界与后续版本规划 |
 

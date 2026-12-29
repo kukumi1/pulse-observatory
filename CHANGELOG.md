@@ -2,6 +2,14 @@
 
 All notable changes to **Pulse Observatory (心率跳动)** are documented in this file.
 
+## [1.4.2] - 2026-12-29
+
+### Added
+- **Per-Rule Node Scoping for Probe Alerts (`alerts.py`, `admin.html`, `admin.js`, `admin.css`)**: Each of the 5 per-machine probe alert rules (`node_offline`, `expiry`, `traffic`, `block`, `route`) now independently supports switching between **`全部` (All Nodes)**, **`仅指定` (Allowlist)**, and **`免打扰` (Mute/Exclude)** with per-rule node search, Select All, and Clear controls under strict zero-inline-style CSP; excluded `expiry` and `traffic` checks avoid consuming daily/cycle reminder state so newly included machines still alert promptly, while global security alerts remain unaffected.
+
+### Removed
+- **Retired Legacy FluxLite Telegram Alerts & Auto-Purge on Upgrade (`flux_bridge.py`, `server.py`, `flux_proxy.py`, `admin.*`, `docker-entrypoint.sh`, `install.sh`, `deploy/Caddyfile.split`)**: Removed the duplicate **Forwarding Alerts (`转发业务通知`)** panel, `/api/admin/flux/alerts*` endpoints, and `/telegram*` proxy routes so all Telegram / HMAC Webhook notifications flow exclusively through Pulse Observatory's unified probe alerting engine; added automatic `fluxlite.db` `telegram_integration` cleanup and bridge alert silencing on startup and upgrade to prevent stale forwarder bots from sending duplicate messages.
+
 ## [1.4.1] - 2026-12-27
 
 ### Changed
