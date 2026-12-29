@@ -541,6 +541,51 @@ async function main(){
   assert(await ev("$('flux-attach-ssh-form').elements.host.value==='192.0.2.8'"));
   await ev("$('flux-attach-ssh-form').elements.password.value='test';$('flux-attach-ssh-form').requestSubmit()");
   await until(()=>ev("!$('flux-attach-dialog').open && ui.nodes[0].flux?.linked && __bridge.ssh.node_id===ui.nodes[0].id"));
+  assert.deepEqual(await ev(`(async () => {
+    const tag = document.querySelector('#node-rows tr .proto-tag.is-ip-copy[data-ip-family="ipv4"]');
+    if (!tag) return { found: false };
+    let copied = '';
+    const origClip = navigator.clipboard;
+    try {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async v => { copied = String(v); } },
+      });
+    } catch {}
+    tag.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    const pop = document.querySelector('.proto-ip-pop');
+    const hoveredAddr = pop?.querySelector('.proto-ip-addr')?.textContent || '';
+    const hoveredEntry = pop?.querySelector('.proto-ip-extra-addr')?.textContent || '';
+    const inlineStyle = pop?.getAttribute('style');
+    tag.click();
+    await new Promise(r => setTimeout(r, 30));
+    const copiedClass = !!document.querySelector('.proto-ip-pop.is-copied');
+    const noticeTxt = $('notice').textContent;
+    ProtoIpPopover.hide();
+    const closed = !document.querySelector('.proto-ip-pop');
+    try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClip }); } catch {}
+    return {
+      found: true,
+      label: tag.textContent.trim(),
+      hoveredAddr,
+      hoveredEntry,
+      inlineStyle,
+      copied,
+      copiedClass,
+      noticeHasIp: noticeTxt.includes('192.0.2.8'),
+      closed,
+    };
+  })()`), {
+    found: true,
+    label: 'IPv4',
+    hoveredAddr: '192.0.2.8',
+    hoveredEntry: 'edge.test',
+    inlineStyle: null,
+    copied: '192.0.2.8',
+    copiedClass: true,
+    noticeHasIp: true,
+    closed: true,
+  });
   await call('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
   assert.deepEqual(await ev(`(()=>{
    const sort=ui.nodeSort;

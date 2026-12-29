@@ -2028,6 +2028,7 @@ class PulseServer(ThreadingHTTPServer):
                 version = row['agent_version']
                 item.update(
                     agent_version=version, published=bool(row['published']), connected=bool(row['agent_hash']),
+                    public_ipv4=row['public_ipv4'], public_ipv6=row['public_ipv6'],
                     ota_capable=bool(version and _parse_semver(version) >= (2, 10, 0)),
                     agent_outdated=bool(row['agent_hash'] and version and self.latest_agent_version
                                         and _parse_semver(version) < _parse_semver(self.latest_agent_version)),
@@ -3805,7 +3806,10 @@ def node_json(row, admin=False, report_summary=None, network_summary=None, traff
     if admin:
         if flux_info is not None:
             obj['flux'] = flux_info
-            obj.update(public_ipv4=row['public_ipv4'], public_ipv6=row['public_ipv6'])
+        obj.update(
+            public_ipv4=row['public_ipv4'] if 'public_ipv4' in row_keys else None,
+            public_ipv6=row['public_ipv6'] if 'public_ipv6' in row_keys else None,
+        )
         rc = (row['renew_cycle'] or '') if 'renew_cycle' in row_keys else ''
         ar = bool(row['auto_renew']) if 'auto_renew' in row_keys else False
         lar = row['last_auto_renew_at'] if 'last_auto_renew_at' in row_keys else None

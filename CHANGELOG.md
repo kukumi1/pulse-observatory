@@ -2,6 +2,11 @@
 
 All notable changes to **Pulse Observatory (心率跳动)** are documented in this file.
 
+## [1.4.4] - 2026-12-30
+
+### Added
+- **Admin Node List Compact IPv4 / IPv6 Hover Popover & One-Click Copy (`server.py`, `admin.js`, `admin.css`)**: Exposed `public_ipv4` and `public_ipv6` consistently on authenticated admin inventory (`/api/admin/nodes`) and live stream (`/api/admin/stream`) payloads regardless of whether the forwarder bridge is enabled—while strictly preserving zero public-IP exposure on all public endpoints (`/api/nodes`, `/api/nodes/live`, `/api/nodes/stream`). Upgraded the existing compact `IPv4` / `IPv6` status pills in the Admin Machines table into interactive hover/focus popovers (and one-click copy buttons) that display the node's public IP, probe status, and any distinct forwarding/NAT entry address under strict zero-inline-style CSP (`positionAdminElement`) with seamless SSE live updates.
+
 ## [1.4.3] - 2026-12-29
 
 ### Added

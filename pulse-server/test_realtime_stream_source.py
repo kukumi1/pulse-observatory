@@ -403,8 +403,9 @@ class RealtimeTests(unittest.TestCase):
         self.assertEqual(initial['latest_agent_version'], self.srv.latest_agent_version)
         self.assertTrue({
             'id', 'status', 'last_seen', 'uptime_seconds', 'agent_version', 'agent_outdated', 'ota_capable',
-            'published', 'connected', 'ipv6_configured', 'ipv6_egress', 'metrics', 'metrics_at',
-            'management_probe', 'management_probe_at', 'traffic_summary', 'traffic_quota', 'bw_point',
+            'published', 'connected', 'ipv6_configured', 'ipv6_egress', 'public_ipv4', 'public_ipv6',
+            'metrics', 'metrics_at', 'management_probe', 'management_probe_at', 'traffic_summary',
+            'traffic_quota', 'bw_point',
         } <= initial['nodes'][0].keys())
         # Header delivery can narrowly precede the pool worker's finally block.
         deadline = time.monotonic() + 1

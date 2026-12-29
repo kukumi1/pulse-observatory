@@ -108,11 +108,35 @@ a{color:inherit}h1,h2,h3,p{margin:0}h1{font-size:clamp(22px,2.4vw,28px);font-wei
 .node-name:hover{color:var(--accent);text-decoration:underline}
 .proto-tags{display:inline-flex;align-items:center;gap:4px;flex:none}
 .proto-tag{display:inline-flex;align-items:center;justify-content:center;padding:1px 6px;border-radius:5px;font-size:10.5px;font-weight:750;line-height:1.45;letter-spacing:.02em;border:1px solid transparent;user-select:none}
+.proto-tag.is-ip-copy{appearance:none;cursor:pointer;transition:background .12s,border-color .12s,box-shadow .12s,transform .08s}
+.proto-tag.is-ip-copy:active{transform:translateY(.5px)}
 .proto-tag.v4-on{background:#e3f6ed;border-color:#bfe8d4;color:#0c6a4d}
+.proto-tag.v4-on.is-ip-copy:hover,.proto-tag.v4-on.is-ip-copy:focus-visible{background:#d4f1e4;border-color:#8fd3b5;box-shadow:0 1px 4px rgba(12,106,77,.14)}
 .proto-tag.v6-on{background:#e5f2fc;border-color:#c2def7;color:#145c96}
+.proto-tag.v6-on.is-ip-copy:hover,.proto-tag.v6-on.is-ip-copy:focus-visible{background:#d6eafc;border-color:#93c4f0;box-shadow:0 1px 4px rgba(20,92,150,.14)}
 .proto-tag.is-warn{background:#fff3db;border-color:#f2d8a3;color:#8a560f}
+.proto-tag.is-warn.is-ip-copy:hover,.proto-tag.is-warn.is-ip-copy:focus-visible{background:#ffe9c2;border-color:#e5bd73}
 .proto-tag.is-err{background:#fcecef;border-color:#f3c6cf;color:#9b243c}
+.proto-tag.is-err.is-ip-copy:hover,.proto-tag.is-err.is-ip-copy:focus-visible{background:#f9dce2;border-color:#e89fae}
 .proto-tag.is-off{background:#f1f5f3;border-color:#dde6e2;color:#859992}
+.proto-tag.is-off.is-ip-copy:hover,.proto-tag.is-off.is-ip-copy:focus-visible{background:#e7efeb;border-color:#c6d5ce}
+.proto-ip-pop{position:fixed;top:0;left:0;z-index:1260;min-width:196px;max-width:min(360px,calc(100vw - 16px));padding:8px 10px;border-radius:11px;background:#fff;border:1px solid #d7e5de;box-shadow:0 14px 36px rgba(12,53,40,.16),0 2px 8px rgba(12,53,40,.06);color:var(--ink);animation:psel-in .11s ease-out}
+.proto-ip-pop.is-up{animation-name:psel-in-up}
+.proto-ip-head{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:11px;line-height:1.3;margin-bottom:6px}
+.proto-ip-fam{font-weight:780;color:#0c6a4d;letter-spacing:.02em;white-space:nowrap}
+.proto-ip-fam.is-v6{color:#145c96}
+.proto-ip-status{color:var(--muted);font-weight:520;text-align:right}
+.proto-ip-main{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:6px 8px;border:1px solid #e2ece7;border-radius:8px;background:#f6faf8;color:#142821;text-align:left;cursor:pointer;transition:background .11s,border-color .11s}
+.proto-ip-main:hover,.proto-ip-main:focus-visible{background:#ebf6f0;border-color:#a8d5bf}
+.proto-ip-addr{font:680 12.5px/1.35 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:break-all;user-select:all}
+.proto-ip-hint{flex:none;font-size:10.5px;font-weight:700;color:#0f7a5a;white-space:nowrap}
+.proto-ip-pop.is-copied .proto-ip-main{background:#e3f6ed;border-color:#94d4b6}
+.proto-ip-pop.is-copied .proto-ip-hint{color:#0b684b}
+.proto-ip-extra{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;margin-top:5px;padding:4px 8px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--muted);font-size:11px;text-align:left;cursor:pointer;transition:background .11s,color .11s}
+.proto-ip-extra:hover,.proto-ip-extra:focus-visible{background:#f2f7f4;color:var(--ink)}
+.proto-ip-extra-label{flex:none;font-weight:620}
+.proto-ip-extra-addr{font:600 11.5px/1.3 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:break-all;text-align:right;user-select:all}
+.sr-copy-buf{position:fixed;top:-9999px;left:-9999px;opacity:0;pointer-events:none}
 .node-meta-row{display:flex;align-items:center;gap:6px;margin-top:4px;min-width:0}
 .node-meta-line{display:block;color:var(--muted);font-size:12px;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .exp-tag{display:inline-flex;align-items:center;flex:none;padding:1px 6px;border-radius:5px;font-size:10.5px;font-weight:700;line-height:1.45;border:1px solid #d9e7e0;background:#f2f8f5;color:#2c5a4b;white-space:nowrap}
@@ -893,10 +917,24 @@ a{color:inherit}h1,h2,h3,p{margin:0}h1{font-size:clamp(22px,2.4vw,28px);font-wei
 :root[data-theme="dark"] .flag-badge{border-color:rgba(255,255,255,.14);background:#1b2421}
 :root[data-theme="dark"] .flag-badge.is-fallback{color:#a8bab2}
 :root[data-theme="dark"] .proto-tag.v4-on{background:rgba(16,185,129,.15);border-color:rgba(52,211,153,.3);color:#6ee7b7}
+:root[data-theme="dark"] .proto-tag.v4-on.is-ip-copy:hover,:root[data-theme="dark"] .proto-tag.v4-on.is-ip-copy:focus-visible{background:rgba(16,185,129,.24);border-color:rgba(52,211,153,.52);box-shadow:0 1px 6px rgba(16,185,129,.18)}
 :root[data-theme="dark"] .proto-tag.v6-on{background:rgba(56,189,248,.15);border-color:rgba(125,211,252,.3);color:#7dd3fc}
+:root[data-theme="dark"] .proto-tag.v6-on.is-ip-copy:hover,:root[data-theme="dark"] .proto-tag.v6-on.is-ip-copy:focus-visible{background:rgba(56,189,248,.24);border-color:rgba(125,211,252,.52);box-shadow:0 1px 6px rgba(56,189,248,.18)}
 :root[data-theme="dark"] .proto-tag.is-warn{background:rgba(245,158,11,.16);border-color:rgba(251,191,36,.32);color:#fcd34d}
+:root[data-theme="dark"] .proto-tag.is-warn.is-ip-copy:hover,:root[data-theme="dark"] .proto-tag.is-warn.is-ip-copy:focus-visible{background:rgba(245,158,11,.25);border-color:rgba(251,191,36,.5)}
 :root[data-theme="dark"] .proto-tag.is-err{background:rgba(244,63,94,.16);border-color:rgba(251,113,133,.32);color:#fda4af}
+:root[data-theme="dark"] .proto-tag.is-err.is-ip-copy:hover,:root[data-theme="dark"] .proto-tag.is-err.is-ip-copy:focus-visible{background:rgba(244,63,94,.25);border-color:rgba(251,113,133,.5)}
 :root[data-theme="dark"] .proto-tag.is-off{background:#1b2320;border-color:#2a3632;color:#7e9088}
+:root[data-theme="dark"] .proto-tag.is-off.is-ip-copy:hover,:root[data-theme="dark"] .proto-tag.is-off.is-ip-copy:focus-visible{background:#232e2a;border-color:#3a4a44}
+:root[data-theme="dark"] .proto-ip-pop{background:#161e1b;border-color:#2c3934;box-shadow:0 18px 44px rgba(0,0,0,.55);color:#e6efea}
+:root[data-theme="dark"] .proto-ip-fam{color:#6ee7b7}
+:root[data-theme="dark"] .proto-ip-fam.is-v6{color:#7dd3fc}
+:root[data-theme="dark"] .proto-ip-main{background:#101715;border-color:#25322d;color:#edf5f1}
+:root[data-theme="dark"] .proto-ip-main:hover,:root[data-theme="dark"] .proto-ip-main:focus-visible{background:#182420;border-color:rgba(52,211,153,.42)}
+:root[data-theme="dark"] .proto-ip-hint{color:#34d399}
+:root[data-theme="dark"] .proto-ip-pop.is-copied .proto-ip-main{background:rgba(16,185,129,.18);border-color:rgba(52,211,153,.45)}
+:root[data-theme="dark"] .proto-ip-pop.is-copied .proto-ip-hint{color:#6ee7b7}
+:root[data-theme="dark"] .proto-ip-extra:hover,:root[data-theme="dark"] .proto-ip-extra:focus-visible{background:#1d2724;color:#edf5f1}
 :root[data-theme="dark"] .exp-tag{background:#19231f;border-color:#2a3732;color:#a5bbb1}
 :root[data-theme="dark"] .exp-tag.is-renew{background:rgba(16,185,129,.12);border-color:rgba(52,211,153,.28);color:#6ee7b7}
 :root[data-theme="dark"] .exp-tag.is-grace{background:rgba(14,165,233,.15);border-color:rgba(56,189,248,.34);color:#7dd3fc}

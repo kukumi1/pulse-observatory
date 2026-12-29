@@ -291,12 +291,16 @@ class ObservationUnitTests(unittest.TestCase):
                     b_id, b_tok = info['SG-B']
                     c_id, _ = info['OLD-C']
 
-                    # Public and admin node payloads must never leak stored public IPs.
+                    # Public node payloads must never leak stored public IPs; admin inventory exposes them for management.
                     pub_dump = json.dumps(api('/api/nodes'))
-                    adm_dump = json.dumps(api('/api/admin/nodes', key=admin))
+                    adm_nodes = api('/api/admin/nodes', key=admin)['nodes']
                     self.assertNotIn('public_ipv4', pub_dump)
-                    self.assertNotIn('public_ipv4', adm_dump)
+                    self.assertNotIn('public_ipv6', pub_dump)
                     self.assertNotIn('127.0.0.1', pub_dump)
+                    adm_by_id = {n['id']: n for n in adm_nodes}
+                    self.assertEqual(adm_by_id[a_id]['public_ipv4'], '127.0.0.1')
+                    self.assertEqual(adm_by_id[b_id]['public_ipv4'], '127.0.0.1')
+                    self.assertIsNone(adm_by_id[c_id]['public_ipv4'])
 
                     # Legacy agent & missing IPv6 fail fast with clear Chinese reason.
                     bad = api('/api/network/probe', {

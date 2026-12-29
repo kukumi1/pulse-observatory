@@ -487,49 +487,104 @@ function compactNodeSummary(n) {
   const full = [text(n.location) || text(n.geo?.country_code), prov, specsFor(n), price].filter(Boolean).join(' · ');
   return { display, full: full || display };
 }
-function buildProtoTags(n) {
+const isIpv4Literal = v => /^(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(text(v));
+const isIpv6Literal = v => {
+  const s = text(v).replace(/^\[|\]$/g, '');
+  return s.includes(':') && /^[0-9a-fA-F:.]+$/.test(s);
+};
+function resolveNodeProtoIp(n, family) {
+  const f = n.flux;
+  if (family === 'ipv4') {
+    const pub = text(n.public_ipv4);
+    const fluxHost = text(f?.host);
+    const ip = pub || (isIpv4Literal(fluxHost) ? fluxHost : '');
+    const entry = (pub && fluxHost && fluxHost !== pub && !isIpv6Literal(fluxHost)) ? fluxHost : '';
+    return { ip, entry, entryLabel: entry ? '转发入口' : '' };
+  }
+  const pub = text(n.public_ipv6);
+  const fluxV6 = text(f?.ipv6_address);
+  const fluxEntry = text(f?.ipv6_entry);
+  const fluxHost = text(f?.host);
+  const ip = pub
+    || (isIpv6Literal(fluxV6) ? fluxV6 : '')
+    || (isIpv6Literal(fluxEntry) ? fluxEntry : '')
+    || (isIpv6Literal(fluxHost) ? fluxHost : '');
+  const entry = (pub && fluxEntry && fluxEntry !== pub) ? fluxEntry : '';
+  return { ip, entry, entryLabel: entry ? '映射入口' : '' };
+}
+function protoTagsSignature(n) {
+  const v4 = n.management_probe?.ipv4, v6 = n.management_probe?.ipv6;
+  const v4r = Number.isFinite(v4?.rtt_ms) ? v4.rtt_ms.toFixed(1) : '';
+  const v6r = Number.isFinite(v6?.rtt_ms) ? v6.rtt_ms.toFixed(1) : '';
+  return [
+    n.connected ? '1' : '0', n.ipv6_configured, n.ipv6_egress,
+    v4?.status || '', v4r, v6?.status || '', v6r,
+    text(n.public_ipv4), text(n.public_ipv6),
+    text(n.flux?.host), text(n.flux?.ipv6_address), text(n.flux?.ipv6_entry),
+  ].join('|');
+}
+function makeProtoTagEl(label, cls, statusTip, family, n, interactive) {
+  const resolved = interactive ? resolveNodeProtoIp(n, family) : { ip: '', entry: '', entryLabel: '' };
+  if (interactive && resolved.ip) {
+    const btn = make('button', label, 'proto-tag ' + cls + ' is-ip-copy');
+    btn.type = 'button';
+    btn.dataset.ipCopy = resolved.ip;
+    btn.dataset.ipFamily = family;
+    btn.dataset.ipLabel = family === 'ipv4' ? 'IPv4' : 'IPv6';
+    btn.dataset.ipStatus = statusTip;
+    btn.dataset.ipNodeName = text(n.name);
+    if (resolved.entry) {
+      btn.dataset.ipEntry = resolved.entry;
+      btn.dataset.ipEntryLabel = resolved.entryLabel;
+    }
+    btn.setAttribute('aria-label', `${btn.dataset.ipLabel} ${resolved.ip}，${statusTip}，点击复制`);
+    return btn;
+  }
+  const el = make('span', label, 'proto-tag ' + cls);
+  el.title = statusTip;
+  return el;
+}
+function buildProtoTags(n, { interactive = false } = {}) {
   const wrap = make('span', undefined, 'proto-tags');
+  if (interactive) wrap.dataset.protoSig = protoTagsSignature(n);
   const v4 = n.management_probe?.ipv4;
-  const v4El = make('span', 'IPv4', 'proto-tag');
+  let v4Cls = 'is-off', v4Tip = 'IPv4 待采集';
   if (v4?.status === 'ok') {
-    v4El.classList.add('v4-on');
-    v4El.title = Number.isFinite(v4.rtt_ms) ? `IPv4 连通 · ${v4.rtt_ms.toFixed(1)} ms` : 'IPv4 连通';
+    v4Cls = 'v4-on';
+    v4Tip = Number.isFinite(v4.rtt_ms) ? `IPv4 连通 · ${v4.rtt_ms.toFixed(1)} ms` : 'IPv4 连通';
   } else if (v4?.status === 'failed') {
-    v4El.classList.add('is-err');
-    v4El.title = 'IPv4 管理探测失败';
+    v4Cls = 'is-err';
+    v4Tip = 'IPv4 管理探测失败';
   } else if (n.connected) {
-    v4El.classList.add('v4-on');
-    v4El.title = 'IPv4 已接入';
-  } else {
-    v4El.classList.add('is-off');
-    v4El.title = 'IPv4 待采集';
+    v4Cls = 'v4-on';
+    v4Tip = 'IPv4 已接入';
   }
   const v6 = n.management_probe?.ipv6;
-  const v6El = make('span', 'IPv6', 'proto-tag');
+  let v6Label = 'IPv6', v6Cls = 'is-off', v6Tip = 'IPv6 待采集';
   if (v6?.status === 'ok' || n.ipv6_egress === true) {
-    v6El.classList.add('v6-on');
-    v6El.title = (v6?.status === 'ok' && Number.isFinite(v6.rtt_ms))
+    v6Cls = 'v6-on';
+    v6Tip = (v6?.status === 'ok' && Number.isFinite(v6.rtt_ms))
       ? `公网 IPv6 连通 · ${v6.rtt_ms.toFixed(1)} ms`
       : '公网 IPv6 出口可用';
   } else if (n.ipv6_configured === true && n.ipv6_egress === false) {
-    v6El.textContent = 'IPv6 无公网';
-    v6El.classList.add('is-warn');
-    v6El.title = '网卡已配置本地 IPv6 地址，但公网 IPv6 出口不可达（仅采集 IPv4）';
+    v6Label = 'IPv6 无公网';
+    v6Cls = 'is-warn';
+    v6Tip = '网卡已配置本地 IPv6 地址，但公网 IPv6 出口不可达（仅采集 IPv4）';
   } else if (n.ipv6_configured === true && v6?.status === 'failed') {
-    v6El.classList.add('is-warn');
-    v6El.title = 'IPv6 已配置（管理探测未通）';
+    v6Cls = 'is-warn';
+    v6Tip = 'IPv6 已配置（管理探测未通）';
   } else if (n.ipv6_configured === false || n.ipv6_egress === false) {
-    v6El.textContent = '无 IPv6';
-    v6El.classList.add('is-off');
-    v6El.title = '纯 IPv4 机器（未配置公网 IPv6）';
+    v6Label = '无 IPv6';
+    v6Cls = 'is-off';
+    v6Tip = '纯 IPv4 机器（未配置公网 IPv6）';
   } else if (n.ipv6_configured === true) {
-    v6El.classList.add('v6-on');
-    v6El.title = 'IPv6 已配置（公网出口检测中）';
-  } else {
-    v6El.classList.add('is-off');
-    v6El.title = 'IPv6 待采集';
+    v6Cls = 'v6-on';
+    v6Tip = 'IPv6 已配置（公网出口检测中）';
   }
-  wrap.append(v4El, v6El);
+  wrap.append(
+    makeProtoTagEl('IPv4', v4Cls, v4Tip, 'ipv4', n, interactive),
+    makeProtoTagEl(v6Label, v6Cls, v6Tip, 'ipv6', n, interactive)
+  );
   return wrap;
 }
 const specsFor = n => text(n.specs) || autoSpecs(n.hardware);
@@ -1126,6 +1181,7 @@ function showLogin(message = '') {
   ui.nodes = []; ui.targets = []; ui.targetsLoaded = false; ui.cnDisplaySelected = new Set(); ui.cnDisplayNodes = new Set(); ui.cnDisplayInterval = 60; ui.cnDisplayLoaded = false; ui.cnDisplaySaveTimer = 0; ui.cnDisplayPrev = null; ui.intlLatencyEnabled = false; ui.intlLatencyLoaded = false; ui.scheduledTasks = []; ui.pendingCounts = { ipquality: 0, speedtest: 0, route: 0, block: 0 }; ui.editingTarget = null; ui.origin = ''; ui.loaded = false; ui.editing = null; ui.revoke = null; ui.overviewData = null; ui.ovGroup = 'all'; ui.ovBwModel = null; ui.blockOverview = null; ui.blockFilter = 'all'; ui.blockDraftTargets = []; ui.blockDetailNodeId = null; ui.nodeSort = { mode: 'auto', by: 'group_region', dir: 'asc' }; ui.nodeDragId = null; ui.latestAgentVersion = ''; ui.selectedNodes.clear(); ui.onlyOutdatedFilter = false; ui.upgradeNodeIds = []; ui.alertData = null; ui.alertRuleScopes = null; ui.backupData = null; ui.account = null; ui.accountSessions = []; ui.mcpData = null; ui.mcpNewScope = 'read'; ui.mcpTransport = 'http'; ui.mcpClient = 'antigravity'; ui.mcpCreatedPlainToken = ''; ui.mcpCreatedTokenId = null; ui.mcpRevokeConfirmId = null; ui.mcpRevokeTimer = 0;
   document.querySelectorAll('[data-scope-grid]').forEach(el => el.replaceChildren());
   NodeActionMenu.close(false);
+  ProtoIpPopover.hide();
   updateSidebarStats();
   updateAccountSidebar();
   routeCfgState.selectedTargets = new Set(allRouteTargetKeys());
@@ -2163,8 +2219,8 @@ let adminStream = null, adminHideTimer = 0;
 const adminRefreshTimers = new Map();
 const liveNodeFields = [
   'status', 'last_seen', 'uptime_seconds', 'agent_version', 'agent_outdated', 'ota_capable',
-  'published', 'connected', 'ipv6_configured', 'ipv6_egress', 'metrics', 'metrics_at',
-  'management_probe', 'management_probe_at', 'traffic_summary', 'traffic_quota',
+  'published', 'connected', 'ipv6_configured', 'ipv6_egress', 'public_ipv4', 'public_ipv6',
+  'metrics', 'metrics_at', 'management_probe', 'management_probe_at', 'traffic_summary', 'traffic_quota',
 ];
 
 function updateStreamIndicator() {
@@ -2622,7 +2678,19 @@ function patchAdminNodesLive() {
     head.querySelector('span').textContent = n.connected ? '已注册' : '未注册';
     patchAgentVersion(head, row.querySelector('.agent-sub'), n);
     patchNodeQuota(row.querySelector('.node-meta-row'), n);
-    patchNodePublication(row.querySelector('.node-title-row'), n);
+    const titleRow = row.querySelector('.node-title-row');
+    patchNodePublication(titleRow, n);
+    const protoWrap = titleRow?.querySelector('.proto-tags');
+    if (protoWrap && protoWrap.dataset.protoSig !== protoTagsSignature(n)) {
+      const activeFamily = ProtoIpPopover.activeFamilyIn(protoWrap);
+      const fresh = buildProtoTags(n, { interactive: true });
+      protoWrap.replaceWith(fresh);
+      if (activeFamily) {
+        const nextTag = fresh.querySelector(`.proto-tag.is-ip-copy[data-ip-family="${activeFamily}"]`);
+        if (nextTag) ProtoIpPopover.show(nextTag);
+        else ProtoIpPopover.hide();
+      }
+    }
     const publish = row.querySelector('[data-node-action=publish]');
     publish.textContent = n.published ? '下架' : '发布';
     if (publish.title === '收到首次心跳后发布' && n.connected && n.last_seen) {
@@ -2634,6 +2702,7 @@ function patchAdminNodesLive() {
 }
 function renderNodes() {
   NodeActionMenu.close(false);
+  ProtoIpPopover.hide();
   syncNodeSortControls();
   renderUpgradeBanner();
   const s = $('status-filter').value;
@@ -2696,7 +2765,7 @@ function renderNodes() {
     const profileWrap = make('div', undefined, 'node-profile-wrap');
     const profileInfo = make('div', undefined, 'node-profile-info');
     const titleRow = make('div', undefined, 'node-title-row');
-    titleRow.append(control(n.name, 'node-name', 'history', n.id), buildProtoTags(n));
+    titleRow.append(control(n.name, 'node-name', 'history', n.id), buildProtoTags(n, { interactive: true }));
     patchNodePublication(titleRow, n);
     const blkStates = nodeBlockStates(n);
     const badBlk = blkStates.find(s => isBlockedVerdict(s.kind)) || blkStates.find(s => s.kind === 'partial');
@@ -3229,6 +3298,7 @@ $('flux-reconnect').addEventListener('click', e => busy(e.currentTarget, async (
 }));
 function setView(v, focus = false, push = false) {
   NodeActionMenu.close(false);
+  ProtoIpPopover.hide();
   ui.view = v;
   if (location.hash !== '#' + v) {
     try { window.history[push ? 'pushState' : 'replaceState'](null, '', '#' + v); } catch { /* ignore */ }
@@ -3913,6 +3983,23 @@ async function openHeartbeatHistory(n) {
     root.append(frag); $('history-status').textContent = samples.length ? `${samples.length} 条 · 时间按当前设备时区显示` : '服务端暂无心跳历史。';
   } catch (e) { if (run === ui.historyRun && !e.silent && $('history-dialog').open) $('history-status').textContent = e.message; }
 }
+async function copyPlainText(value) {
+  try {
+    await navigator.clipboard.writeText(value);
+    return true;
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.className = 'sr-copy-buf';
+    ta.readOnly = true;
+    ta.value = value;
+    document.body.append(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch { ok = false; }
+    ta.remove();
+    return ok;
+  }
+}
 async function copyElement(e, value, result) {
   try { await navigator.clipboard.writeText(value); tell(result); }
   catch {
@@ -4243,6 +4330,7 @@ const NodeActionMenu = (() => {
   function openMenu(btn, n) {
     if (active && active.btn === btn) { closeMenu(false); return; }
     closeMenu(false);
+    ProtoIpPopover.hide();
     if (window.PulseSelect) window.PulseSelect.close();
     const pop = make('div', undefined, 'act-menu-pop');
     pop.setAttribute('role', 'menu');
@@ -4335,10 +4423,163 @@ const NodeActionMenu = (() => {
   return { open: openMenu, close: closeMenu };
 })();
 
+const ProtoIpPopover = (() => {
+  let active = null, hideTimer = 0, copiedTimer = 0;
+  function clearTimers() {
+    clearTimeout(hideTimer); hideTimer = 0;
+    clearTimeout(copiedTimer); copiedTimer = 0;
+  }
+  function hide() {
+    clearTimers();
+    if (!active) return;
+    active.pop.remove();
+    active = null;
+  }
+  function scheduleHide(delay = 140) {
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => hide(), delay);
+  }
+  function position() {
+    if (!active) return;
+    const { anchor, pop } = active;
+    if (!anchor.isConnected) { hide(); return; }
+    const rect = anchor.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) { hide(); return; }
+    const vw = window.innerWidth, vh = window.innerHeight;
+    pop.classList.remove('is-up');
+    const pr = pop.getBoundingClientRect();
+    const spaceAbove = rect.top - 10;
+    const spaceBelow = vh - rect.bottom - 10;
+    const openUp = spaceAbove >= pr.height || spaceAbove >= spaceBelow;
+    const top = openUp
+      ? Math.max(8, rect.top - pr.height - 6)
+      : Math.max(8, Math.min(vh - pr.height - 8, rect.bottom + 6));
+    let left = rect.left;
+    if (left + pr.width > vw - 8) left = Math.max(8, vw - pr.width - 8);
+    if (left < 8) left = 8;
+    pop.classList.toggle('is-up', openUp);
+    positionAdminElement(pop, { top: Math.round(top) + 'px', left: Math.round(left) + 'px' });
+  }
+  async function copyAndMark(anchor, value, label) {
+    if (!value) return;
+    const ok = await copyPlainText(value);
+    const nodeName = text(anchor.dataset.ipNodeName);
+    const prefix = nodeName ? `「${nodeName}」` : '';
+    tell(ok ? `已复制 ${prefix}${label}：${value}` : `${prefix}${label}：${value}`, !ok);
+    if (!active || active.anchor !== anchor) show(anchor);
+    if (active && active.pop.isConnected) {
+      active.pop.classList.add('is-copied');
+      const hint = active.pop.querySelector('.proto-ip-hint');
+      if (hint) hint.textContent = ok ? '已复制 ✓' : '请手动复制';
+      clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => {
+        if (!active || !active.pop.isConnected) return;
+        active.pop.classList.remove('is-copied');
+        const h = active.pop.querySelector('.proto-ip-hint');
+        if (h) h.textContent = '点击复制';
+      }, 1600);
+    }
+  }
+  function show(anchor) {
+    const ip = text(anchor?.dataset?.ipCopy);
+    if (!ip) return;
+    clearTimeout(hideTimer); hideTimer = 0;
+    if (active && active.anchor === anchor && active.pop.isConnected) {
+      position();
+      return;
+    }
+    hide();
+    const fam = anchor.dataset.ipFamily === 'ipv6' ? 'ipv6' : 'ipv4';
+    const label = text(anchor.dataset.ipLabel) || (fam === 'ipv6' ? 'IPv6' : 'IPv4');
+    const statusText = text(anchor.dataset.ipStatus);
+    const entry = text(anchor.dataset.ipEntry);
+    const entryLabel = text(anchor.dataset.ipEntryLabel) || '转发入口';
+
+    const pop = make('div', undefined, 'proto-ip-pop');
+    pop.setAttribute('role', 'tooltip');
+    const head = make('div', undefined, 'proto-ip-head');
+    head.append(make('span', label, 'proto-ip-fam' + (fam === 'ipv6' ? ' is-v6' : '')));
+    if (statusText) head.append(make('span', statusText, 'proto-ip-status'));
+    const mainBtn = make('button', undefined, 'proto-ip-main');
+    mainBtn.type = 'button';
+    mainBtn.dataset.ipPopCopy = ip;
+    mainBtn.append(make('code', ip, 'proto-ip-addr'), make('span', '点击复制', 'proto-ip-hint'));
+    mainBtn.addEventListener('click', ev => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (window.getSelection?.().toString()) return;
+      copyAndMark(anchor, ip, label);
+    });
+    pop.append(head, mainBtn);
+    if (entry) {
+      const extraBtn = make('button', undefined, 'proto-ip-extra');
+      extraBtn.type = 'button';
+      extraBtn.dataset.ipPopCopy = entry;
+      extraBtn.append(make('span', entryLabel, 'proto-ip-extra-label'), make('code', entry, 'proto-ip-extra-addr'));
+      extraBtn.addEventListener('click', ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (window.getSelection?.().toString()) return;
+        copyAndMark(anchor, entry, entryLabel);
+      });
+      pop.append(extraBtn);
+    }
+    pop.addEventListener('mouseenter', () => { clearTimeout(hideTimer); hideTimer = 0; });
+    pop.addEventListener('mouseleave', ev => {
+      if (active && ev.relatedTarget && active.anchor.contains(ev.relatedTarget)) return;
+      scheduleHide();
+    });
+    document.body.append(pop);
+    active = { anchor, pop, family: fam };
+    position();
+  }
+  function activeFamilyIn(container) {
+    if (!active || !container?.contains(active.anchor)) return '';
+    return active.family || '';
+  }
+  document.addEventListener('mouseover', ev => {
+    const tag = ev.target?.closest?.('.proto-tag.is-ip-copy');
+    if (tag) show(tag);
+  });
+  document.addEventListener('mouseout', ev => {
+    if (!active) return;
+    const tag = ev.target?.closest?.('.proto-tag.is-ip-copy');
+    if (!tag || tag !== active.anchor) return;
+    const next = ev.relatedTarget;
+    if (next && (active.anchor.contains(next) || active.pop.contains(next))) return;
+    scheduleHide();
+  });
+  document.addEventListener('focusin', ev => {
+    const tag = ev.target?.closest?.('.proto-tag.is-ip-copy');
+    if (tag) show(tag);
+  });
+  document.addEventListener('focusout', ev => {
+    if (!active) return;
+    const next = ev.relatedTarget;
+    if (next && (active.anchor.contains(next) || active.pop.contains(next))) return;
+    scheduleHide(40);
+  });
+  document.addEventListener('pointerdown', ev => {
+    if (!active) return;
+    if (active.anchor.contains(ev.target) || active.pop.contains(ev.target)) return;
+    hide();
+  });
+  window.addEventListener('keydown', ev => {
+    if (active && ev.key === 'Escape') hide();
+  }, true);
+  window.addEventListener('resize', () => position());
+  window.addEventListener('scroll', () => { if (active) hide(); }, true);
+  return { show, hide, copy: copyAndMark, activeFamilyIn };
+})();
+
 document.addEventListener('click', e => {
   const t = e.target.closest('button'); if (!t || t.disabled) return;
   if (t.dataset.close) { close(t.dataset.close); return; }
   if (!ui.authenticated) return;
+  if (t.dataset.ipCopy) {
+    ProtoIpPopover.copy(t, t.dataset.ipCopy, text(t.dataset.ipLabel) || 'IP');
+    return;
+  }
   if (Object.prototype.hasOwnProperty.call(pageText,t.dataset.view)) { Promise.resolve(setView(t.dataset.view,true,true)).catch(report); return; }
   if (t.dataset.ovGroup) {
     ui.ovGroup = t.dataset.ovGroup;
@@ -7028,6 +7269,7 @@ const PulseSelect = (() => {
         if (active === ctrl) { closeActive(false); return; }
         closeActive(false);
         NodeActionMenu.close(false);
+  ProtoIpPopover.hide();
         active = ctrl;
         ctrl.renderMenu();
         const host = wrap.closest('dialog[open]') || document.body;

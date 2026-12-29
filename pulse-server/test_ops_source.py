@@ -528,20 +528,24 @@ class OpsFeaturesTest(unittest.TestCase):
         self.assertEqual(pub_res['updated'], 2)
         self.assertEqual(pub_res['skipped'], 1)
 
-        # Verify /api/admin/nodes exposes version checks without leaking public IPs.
+        # Verify /api/admin/nodes exposes version checks and management public IPs to authenticated admins,
+        # while /api/nodes continues to strip all public IP fields.
         code, _, admin_raw = _req(self.base_url, '/api/admin/nodes', cookie=self.cookie)
         self.assertEqual(code, 200)
-        self.assertNotIn('public_ipv4', admin_raw.decode('utf-8'))
-        self.assertNotIn('203.0.113.', admin_raw.decode('utf-8'))
         admin_data = json.loads(admin_raw)
         self.assertEqual(admin_data['latest_agent_version'], latest)
         by_id = {n['id']: n for n in admin_data['nodes']}
         self.assertTrue(by_id[n1]['agent_outdated'])
         self.assertFalse(by_id[n2]['agent_outdated'])
         self.assertEqual(by_id[n1]['group_name'], '测试集群')
+        self.assertEqual(by_id[n1]['public_ipv4'], '203.0.113.11')
+        self.assertEqual(by_id[n2]['public_ipv4'], '203.0.113.12')
+        self.assertIn('public_ipv6', by_id[n1])
+        self.assertFalse(by_id[n3]['public_ipv4'])
 
         code, _, pub_nodes_raw = _req(self.base_url, '/api/nodes')
         self.assertEqual(code, 200)
+        self.assertNotIn('203.0.113.', pub_nodes_raw.decode('utf-8'))
         pub_nodes = json.loads(pub_nodes_raw)['nodes']
         self.assertEqual(len(pub_nodes), 2)
         for pn in pub_nodes:
