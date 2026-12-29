@@ -2,6 +2,12 @@
 
 All notable changes to **Pulse Observatory (心率跳动)** are documented in this file.
 
+## [1.4.3] - 2026-12-29
+
+### Added
+- **Unified Forwarding Business Alerts via Pulse Channels (`flux_alerts.py`, `flux_bridge.py`, `alerts.py`, `server.py`, `admin.*`)**: Migrated FluxLite's non-duplicate forwarding notifications—**Forwarding Route Down / Recovery (`flux_route`)**, **Route & `sing-box` Quota Warning / Exhausted (`flux_quota`)**, **`sing-box` Proxy Expiry (`flux_expiry`)**, and **Daily Forwarding Summary (`flux_daily`, configurable Beijing hour `00:00–23:00`)**—directly into Pulse Observatory's unified Telegram Bot & HMAC Webhook alerting engine, avoiding duplicate machine-offline alerts and eliminating separate bot configuration.
+- **Multi-Hop Per-Rule Node Scoping & Low-Noise Loopback Polling**: Extended per-rule `全部 / 仅指定 / 免打扰` scoping (`rule_allows_nodes`) to `flux_route`, `flux_quota`, and `flux_expiry` (matching multi-hop forwarding routes across any linked Pulse machine); added a 15-second background forwarding alert evaluator with 30-second route-outage debouncing, silent startup priming, offline-node & syncing-route storm suppression, and long-lived internal SSO session reuse (12-hour TTL with automatic `401` refresh and shutdown revocation) to avoid audit-log spam.
+
 ## [1.4.2] - 2026-12-29
 
 ### Added

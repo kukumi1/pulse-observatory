@@ -34,7 +34,11 @@ TG_CHAT_ID_RE = re.compile(r'^(?:-?\d{3,24}|@[A-Za-z0-9_]{4,64})$')
 ALLOWED_OFFLINE_GRACE = (60, 120, 300, 600, 900)
 ALLOWED_EXPIRY_DAYS = (1, 3, 7, 14, 30)
 ALLOWED_COOLDOWN_SEC = (60, 300, 900, 1800, 3600)
-ALERT_RULE_KEYS = ('node_offline', 'expiry', 'traffic', 'block', 'route')
+PROBE_ALERT_RULE_KEYS = ('node_offline', 'expiry', 'traffic', 'block', 'route')
+FLUX_SCOPED_RULE_KEYS = ('flux_route', 'flux_quota', 'flux_expiry')
+FLUX_ALERT_RULE_KEYS = ('flux_route', 'flux_quota', 'flux_expiry', 'flux_daily')
+ALERT_RULE_KEYS = PROBE_ALERT_RULE_KEYS + FLUX_ALERT_RULE_KEYS
+SCOPED_ALERT_RULE_KEYS = PROBE_ALERT_RULE_KEYS + FLUX_SCOPED_RULE_KEYS
 ALLOWED_SCOPE_MODES = ('all', 'include', 'exclude')
 MAX_SCOPE_NODE_IDS = 1000
 
@@ -73,19 +77,24 @@ DEFAULT_ALERT_CONFIG: dict[str, object] = {
         'block': True,
         'route': True,
         'traffic': True,
+        'flux_route': True,
+        'flux_quota': True,
+        'flux_expiry': True,
+        'flux_daily': True,
     },
     'rule_scopes': {
         key: {'mode': 'all', 'node_ids': []}
-        for key in ALERT_RULE_KEYS
+        for key in SCOPED_ALERT_RULE_KEYS
     },
     'offline_grace_sec': 120,
     'expiry_days': 7,
     'cooldown_sec': 300,
+    'flux_daily_hour': 9,
 }
 
 
 def _default_rule_scopes() -> dict[str, dict[str, object]]:
-    return {key: {'mode': 'all', 'node_ids': []} for key in ALERT_RULE_KEYS}
+    return {key: {'mode': 'all', 'node_ids': []} for key in SCOPED_ALERT_RULE_KEYS}
 
 
 def _normalize_rule_scope(
@@ -128,9 +137,13 @@ def _normalize_rule_scope(
     }
 
 
-def rule_allows_node(cfg: dict[str, object], rule_key: str, node_id: int | None) -> bool:
-    """Return True when rule_key is configured to emit alerts for node_id."""
-    if node_id is None or rule_key not in ALERT_RULE_KEYS:
+def rule_allows_nodes(
+    cfg: dict[str, object],
+    rule_key: str,
+    node_ids: list[int] | set[int] | tuple[int, ...] | None,
+) -> bool:
+    """Return True when rule_key is configured to emit alerts for a single or multi-hop node set."""
+    if node_ids is None or rule_key not in SCOPED_ALERT_RULE_KEYS:
         return True
     scopes = cfg.get('rule_scopes')
     if not isinstance(scopes, dict):
@@ -141,11 +154,19 @@ def rule_allows_node(cfg: dict[str, object], rule_key: str, node_id: int | None)
     mode = str(scope.get('mode') or 'all')
     raw_ids = scope.get('node_ids')
     id_set = {x for x in raw_ids if type(x) is int and x > 0} if isinstance(raw_ids, list) else set()
+    targets = {int(x) for x in node_ids if type(x) is int and x > 0}
     if mode == 'include':
-        return int(node_id) in id_set
+        return bool(targets & id_set)
     if mode == 'exclude':
-        return int(node_id) not in id_set
+        return not bool(targets & id_set)
     return True
+
+
+def rule_allows_node(cfg: dict[str, object], rule_key: str, node_id: int | None) -> bool:
+    """Return True when rule_key is configured to emit alerts for node_id."""
+    if node_id is None:
+        return True
+    return rule_allows_nodes(cfg, rule_key, [int(node_id)])
 
 BLOCK_ALERT_KINDS = {BLOCK_PARTIAL, BLOCK_TCP, BLOCK_IP, BLOCK_TCP_UNKNOWN}
 BLOCK_SEVERE_KINDS = {BLOCK_TCP, BLOCK_IP, BLOCK_TCP_UNKNOWN}
@@ -205,6 +226,7 @@ def load_alert_config(c: sqlite3.Connection) -> dict[str, object]:
         'offline_grace_sec': int(DEFAULT_ALERT_CONFIG['offline_grace_sec']),  # type: ignore[arg-type]
         'expiry_days': int(DEFAULT_ALERT_CONFIG['expiry_days']),  # type: ignore[arg-type]
         'cooldown_sec': int(DEFAULT_ALERT_CONFIG['cooldown_sec']),  # type: ignore[arg-type]
+        'flux_daily_hour': int(DEFAULT_ALERT_CONFIG['flux_daily_hour']),  # type: ignore[arg-type]
     }
     row = c.execute("SELECT value FROM app_settings WHERE key='alert_config'").fetchone()
     if not row:
@@ -252,7 +274,7 @@ def load_alert_config(c: sqlite3.Connection) -> dict[str, object]:
     if isinstance(raw_scopes, dict):
         s_dst = cfg['rule_scopes']
         assert isinstance(s_dst, dict)
-        for key in ALERT_RULE_KEYS:
+        for key in SCOPED_ALERT_RULE_KEYS:
             if key in raw_scopes:
                 s_dst[key] = _normalize_rule_scope(raw_scopes[key], strict=False, key=key)
 
@@ -262,6 +284,8 @@ def load_alert_config(c: sqlite3.Connection) -> dict[str, object]:
         cfg['expiry_days'] = raw['expiry_days']
     if type(raw.get('cooldown_sec')) is int and raw['cooldown_sec'] in ALLOWED_COOLDOWN_SEC:
         cfg['cooldown_sec'] = raw['cooldown_sec']
+    if type(raw.get('flux_daily_hour')) is int and 0 <= raw['flux_daily_hour'] <= 23:
+        cfg['flux_daily_hour'] = raw['flux_daily_hour']
     return cfg
 
 
@@ -365,11 +389,11 @@ def validate_alert_config(
         raw_scopes = {}
     if not isinstance(raw_scopes, dict):
         raise ValueError('rule_scopes 配置格式无效')
-    unknown_scopes = [k for k in raw_scopes if k not in ALERT_RULE_KEYS]
+    unknown_scopes = [k for k in raw_scopes if k not in SCOPED_ALERT_RULE_KEYS]
     if unknown_scopes:
         raise ValueError(f'不支持的告警范围规则：{unknown_scopes[0]}')
     scopes_out: dict[str, dict[str, object]] = {}
-    for key in ALERT_RULE_KEYS:
+    for key in SCOPED_ALERT_RULE_KEYS:
         if key in raw_scopes:
             scopes_out[key] = _normalize_rule_scope(raw_scopes[key], strict=True, key=key)
         else:
@@ -384,6 +408,9 @@ def validate_alert_config(
     cooldown = body.get('cooldown_sec', current.get('cooldown_sec', 300))
     if type(cooldown) is not int or cooldown not in ALLOWED_COOLDOWN_SEC:
         raise ValueError('告警防抖冷却时长不支持')
+    flux_daily_hour = body.get('flux_daily_hour', current.get('flux_daily_hour', 9))
+    if type(flux_daily_hour) is not int or not (0 <= flux_daily_hour <= 23):
+        raise ValueError('每日转发汇总发送时间须为 0–23 点')
 
     return {
         'enabled': enabled,
@@ -402,6 +429,7 @@ def validate_alert_config(
         'offline_grace_sec': grace,
         'expiry_days': expiry_days,
         'cooldown_sec': cooldown,
+        'flux_daily_hour': flux_daily_hour,
     }
 
 
@@ -413,7 +441,7 @@ def redact_alert_config(cfg: dict[str, object]) -> dict[str, object]:
     raw_scopes = cfg.get('rule_scopes') if isinstance(cfg.get('rule_scopes'), dict) else {}
     scopes_out = {
         key: _normalize_rule_scope(raw_scopes.get(key), strict=False, key=key)
-        for key in ALERT_RULE_KEYS
+        for key in SCOPED_ALERT_RULE_KEYS
     }
     tok = str(tg.get('bot_token') or '')
     sec = str(wh.get('secret') or '')
@@ -432,16 +460,14 @@ def redact_alert_config(cfg: dict[str, object]) -> dict[str, object]:
             'secret_mask': mask_secret(sec),
         },
         'rules': {
-            'node_offline': bool(rules.get('node_offline', True)),
-            'expiry': bool(rules.get('expiry', True)),
-            'block': bool(rules.get('block', True)),
-            'route': bool(rules.get('route', True)),
-            'traffic': bool(rules.get('traffic', True)),
+            key: bool(rules.get(key, True))
+            for key in ALERT_RULE_KEYS
         },
         'rule_scopes': scopes_out,
         'offline_grace_sec': int(cfg.get('offline_grace_sec', 120)),  # type: ignore[arg-type]
         'expiry_days': int(cfg.get('expiry_days', 7)),  # type: ignore[arg-type]
         'cooldown_sec': int(cfg.get('cooldown_sec', 300)),  # type: ignore[arg-type]
+        'flux_daily_hour': int(cfg.get('flux_daily_hour', 9)),  # type: ignore[arg-type]
     }
 
 
@@ -678,10 +704,15 @@ class AlertDispatcher:
         rule_key = str(job.get('rule_key') or '')
         if rule_key and not rules.get(rule_key, True):
             return
-        raw_nid = job.get('node_id')
-        node_id_int = int(raw_nid) if type(raw_nid) is int else None
-        if rule_key and not rule_allows_node(cfg, rule_key, node_id_int):
-            return
+        raw_scope_ids = job.get('scope_node_ids')
+        if isinstance(raw_scope_ids, list):
+            if rule_key and not rule_allows_nodes(cfg, rule_key, raw_scope_ids):
+                return
+        else:
+            raw_nid = job.get('node_id')
+            node_id_int = int(raw_nid) if type(raw_nid) is int else None
+            if rule_key and not rule_allows_node(cfg, rule_key, node_id_int):
+                return
         now_ts = int(job.get('at') or time.time())
         results = deliver_to_channels(
             cfg,
@@ -718,6 +749,7 @@ class AlertDispatcher:
         node_name: str,
         title: str,
         lines: list[str],
+        scope_node_ids: list[int] | None = None,
         extra: dict[str, object] | None = None,
         at: int | None = None,
     ) -> bool:
@@ -726,6 +758,7 @@ class AlertDispatcher:
             'event_type': event_type,
             'rule_key': rule_key,
             'node_id': node_id,
+            'scope_node_ids': list(scope_node_ids) if scope_node_ids is not None else None,
             'node_name': node_name,
             'title': title,
             'lines': lines,

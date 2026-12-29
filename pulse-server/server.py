@@ -13,6 +13,7 @@ from flux_bridge import (
     ensure_flux_bridge_schema, purge_legacy_flux_telegram, reconcile_flux_links,
 )
 from flux_singbox import ensure_singbox_profile_schema
+from flux_alerts import FluxAlertEvaluator, evaluate_flux_alerts
 from flux_orchestrator import FluxRouteOrchestrator, ReservationTimeoutError
 from flux_proxy import (
     FluxCompanionServer, FluxTunnelTracker, handle_flux_proxy,
@@ -1172,6 +1173,7 @@ class PulseServer(ThreadingHTTPServer):
         self._flux_legacy_db_purged = False
         self._warmup_thread = None
         self._maint_thread = None
+        self._flux_alert_thread: Thread | None = None
         self._backup_thread = None
         self._purge_thread: Thread | None = None
         self._latency_maint_lock = Lock()
@@ -1184,6 +1186,7 @@ class PulseServer(ThreadingHTTPServer):
             public_url=self.public_url,
             telegram_api_base=telegram_api_base,
         )
+        self.flux_alert_evaluator = FluxAlertEvaluator()
         self.mcp_runtime = McpRuntime(self)
         if auto_seed_cn is None:
             env_seed = os.environ.get('PULSE_AUTO_SEED_CN', '').strip().lower()
@@ -2122,11 +2125,37 @@ class PulseServer(ThreadingHTTPServer):
 
     def start_maintenance(self, interval: float = 60.0, initial_delay: float = 5.0) -> None:
         """Start the background latency rollup / retention / cache keep-warm loop."""
-        if self._maint_thread is not None:
+        if self._maint_thread is None:
+            th = Thread(target=self._maintenance_loop, args=(interval, initial_delay), name='pulse-latency-maint', daemon=True)
+            self._maint_thread = th
+            th.start()
+        if self.flux_bridge.enabled and self._flux_alert_thread is None:
+            f_delay = min(max(1.0, float(initial_delay)), 5.0)
+            f_th = Thread(target=self._flux_alert_loop, args=(15.0, f_delay), name='pulse-flux-alerts', daemon=True)
+            self._flux_alert_thread = f_th
+            f_th.start()
+    def _flux_alert_loop(self, interval: float = 15.0, initial_delay: float = 5.0) -> None:
+        """Poll FluxLite forwarding routes/quotas/sing-box states and route alerts through Pulse."""
+        if self._maint_stop.wait(initial_delay):
             return
-        th = Thread(target=self._maintenance_loop, args=(interval, initial_delay), name='pulse-latency-maint', daemon=True)
-        self._maint_thread = th
-        th.start()
+        while not self._closing:
+            if self.flux_bridge.enabled and not self._flux_legacy_alerts_silenced:
+                try:
+                    self._silence_legacy_flux_notifications()
+                except Exception:
+                    logging.debug('Legacy FluxLite alert cleanup failed', exc_info=True)
+            try:
+                evaluate_flux_alerts(
+                    self.connection,
+                    self.alert_dispatcher,
+                    self.flux_bridge,
+                    self.flux_alert_evaluator,
+                    orchestrator=self.flux_orchestrator,
+                )
+            except Exception:
+                logging.warning('Forwarding alert evaluation failed', exc_info=True)
+            if self._maint_stop.wait(interval):
+                return
     def _maintenance_loop(self, interval: float, initial_delay: float) -> None:
         if self._maint_stop.wait(initial_delay):
             return
@@ -2264,6 +2293,10 @@ class PulseServer(ThreadingHTTPServer):
             self._purge_thread.join(timeout=3.0)
         if self._maint_thread is not None and self._maint_thread.is_alive():
             self._maint_thread.join(timeout=2.0)
+        if self._flux_alert_thread is not None and self._flux_alert_thread.is_alive():
+            self._flux_alert_thread.join(timeout=2.0)
+        if hasattr(self, 'flux_bridge'):
+            self.flux_bridge.revoke_internal_session()
         if self._backup_thread is not None and self._backup_thread.is_alive():
             self._backup_thread.join(timeout=3.0)
         super().server_close()

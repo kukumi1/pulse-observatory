@@ -27,6 +27,7 @@ if str(ROOT) not in sys.path:
 
 from alerts import (  # noqa: E402
     ALERT_RULE_KEYS,
+    SCOPED_ALERT_RULE_KEYS,
     evaluate_periodic_alerts,
     is_free_node_price,
     load_alert_config,
@@ -349,6 +350,10 @@ class OpsFeaturesTest(unittest.TestCase):
             validate_alert_config({'rule_scopes': {'node_offline': {'mode': 'include', 'node_ids': [True]}}}, {}, allow_loopback=True)
         with self.assertRaises(ValueError):
             validate_alert_config({'rule_scopes': {'unknown_rule': {'mode': 'all', 'node_ids': []}}}, {}, allow_loopback=True)
+        with self.assertRaises(ValueError):
+            validate_alert_config({'rule_scopes': {'flux_daily': {'mode': 'include', 'node_ids': [1]}}}, {}, allow_loopback=True)
+        with self.assertRaises(ValueError):
+            validate_alert_config({'flux_daily_hour': 24}, {}, allow_loopback=True)
 
         norm = validate_alert_config(
             {
@@ -356,7 +361,9 @@ class OpsFeaturesTest(unittest.TestCase):
                     'node_offline': {'mode': 'include', 'node_ids': [5, 2, 5]},
                     'expiry': {'mode': 'exclude', 'node_ids': [3, 1]},
                     'route': {'mode': 'all', 'node_ids': [9]},
-                }
+                    'flux_route': {'mode': 'include', 'node_ids': [2]},
+                },
+                'flux_daily_hour': 18,
             },
             {},
             allow_loopback=True,
@@ -364,8 +371,13 @@ class OpsFeaturesTest(unittest.TestCase):
         self.assertEqual(norm['rule_scopes']['node_offline'], {'mode': 'include', 'node_ids': [2, 5]})  # type: ignore[index]
         self.assertEqual(norm['rule_scopes']['expiry'], {'mode': 'exclude', 'node_ids': [1, 3]})  # type: ignore[index]
         self.assertEqual(norm['rule_scopes']['route'], {'mode': 'all', 'node_ids': []})  # type: ignore[index]
-        for k in ALERT_RULE_KEYS:
+        self.assertEqual(norm['rule_scopes']['flux_route'], {'mode': 'include', 'node_ids': [2]})  # type: ignore[index]
+        self.assertEqual(norm['flux_daily_hour'], 18)
+        for k in SCOPED_ALERT_RULE_KEYS:
             self.assertIn(k, norm['rule_scopes'])  # type: ignore[operator]
+        for k in ALERT_RULE_KEYS:
+            self.assertIn(k, norm['rules'])  # type: ignore[operator]
+        self.assertNotIn('flux_daily', norm['rule_scopes'])  # type: ignore[operator]
         self.assertTrue(rule_allows_node(norm, 'node_offline', 2))
         self.assertFalse(rule_allows_node(norm, 'node_offline', 3))
         self.assertTrue(rule_allows_node(norm, 'expiry', 2))

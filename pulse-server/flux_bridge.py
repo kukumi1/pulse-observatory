@@ -64,6 +64,9 @@ class FluxBridgeClient:
                            if public_url is None else public_url).rstrip('/')
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
         self._lock = threading.Lock()
+        self._internal_sso_lock = threading.Lock()
+        self._internal_sso_token = ''
+        self._internal_sso_expires_at = 0.0
         self._cache: tuple[float, dict] | None = None
         self.on_session_revoked: Any = None
 
@@ -114,9 +117,9 @@ class FluxBridgeClient:
             raise FluxBridgeError(502, '转发引擎响应格式错误')
         return result
 
-    def _public_json(self, method: str, path: str, payload: dict | None = None,
-                     *, session_token: str = '', timeout: float = 3.0) -> tuple[int, dict]:
-        """Call a regular loopback forwarder API endpoint without HMAC headers."""
+    def _public_json_raw(self, method: str, path: str, payload: dict | None = None,
+                         *, session_token: str = '', timeout: float = 3.0) -> tuple[int, Any]:
+        """Call a regular loopback forwarder API endpoint, preserving list or dict JSON."""
         body = (None if payload is None else
                 json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
         req = urllib.request.Request(self.base_url + path, data=body, method=method)
@@ -126,17 +129,24 @@ class FluxBridgeClient:
             req.add_header('Cookie', f'fluxlite_session={session_token}')
         try:
             with self._opener.open(req, timeout=timeout) as resp:
-                data = json.load(resp)
-                return resp.status, data if isinstance(data, dict) else {}
+                return resp.status, json.load(resp)
         except urllib.error.HTTPError as exc:
             with exc:
                 try:
                     err = json.load(exc)
                 except ValueError:
                     err = {}
-            return exc.code, err if isinstance(err, dict) else {}
+            return exc.code, err
         except (OSError, HTTPException, ValueError) as exc:
             raise FluxBridgeError(502, f'转发引擎暂不可用：{exc}') from exc
+
+    def _public_json(self, method: str, path: str, payload: dict | None = None,
+                     *, session_token: str = '', timeout: float = 3.0) -> tuple[int, dict]:
+        """Call a regular loopback forwarder API endpoint without HMAC headers."""
+        status, data = self._public_json_raw(
+            method, path, payload, session_token=session_token, timeout=timeout
+        )
+        return status, data if isinstance(data, dict) else {}
 
     def ensure_initialized(self, username: str = 'admin', password: str | None = None) -> bool:
         """Provision the initial forwarder operator account when its database is still empty."""
@@ -268,6 +278,116 @@ class FluxBridgeClient:
 
     def install_realm(self, flux_node_id: int) -> dict:
         return self._mutate('POST', f'/nodes/{flux_node_id}/install-realm', timeout=45.0)
+
+    def _get_internal_sso_token(self, *, force_refresh: bool = False) -> str:
+        """Reuse one long-lived internal SSO session for background polling to avoid audit spam."""
+        now = time.time()
+        with self._internal_sso_lock:
+            if (
+                not force_refresh
+                and self._internal_sso_token
+                and (self._internal_sso_expires_at - now) > 600.0
+            ):
+                return self._internal_sso_token
+            sso = self.issue_sso()
+            tok = str(sso.get('token') or '')
+            if not tok:
+                raise FluxBridgeError(502, '转发引擎未返回有效会话令牌')
+            raw_exp = sso.get('expires_at')
+            raw_age = sso.get('max_age')
+            if isinstance(raw_exp, (int, float)) and raw_exp > now:
+                exp = float(raw_exp)
+            elif isinstance(raw_age, (int, float)) and raw_age > 0:
+                exp = now + float(raw_age)
+            else:
+                exp = now + 3600.0
+            self._internal_sso_token = tok
+            self._internal_sso_expires_at = exp
+            return tok
+
+    def revoke_internal_session(self) -> None:
+        """Best-effort revoke the cached background polling SSO session on shutdown."""
+        with self._internal_sso_lock:
+            tok = self._internal_sso_token
+            self._internal_sso_token = ''
+            self._internal_sso_expires_at = 0.0
+        if tok and self.enabled:
+            try:
+                self.revoke_sso(tok)
+            except Exception:
+                pass
+
+    def _authed_json_raw(self, method: str, path: str, *, timeout: float = 3.0) -> tuple[int, Any]:
+        tok = self._get_internal_sso_token()
+        status, data = self._public_json_raw(method, path, session_token=tok, timeout=timeout)
+        if status == 401:
+            tok = self._get_internal_sso_token(force_refresh=True)
+            status, data = self._public_json_raw(method, path, session_token=tok, timeout=timeout)
+        return status, data
+
+    def fetch_alert_snapshot(
+        self,
+        *,
+        orchestrator: Any = None,
+        include_daily: bool = False,
+    ) -> dict[str, Any] | None:
+        """Fetch live forwarder nodes/routes/quotas/sing-box snapshot for Pulse alert evaluation."""
+        if not self.enabled:
+            return None
+        node_snap = self.list_nodes(force_refresh=True)
+        if not node_snap.get('online'):
+            return None
+        nodes = node_snap.get('nodes') or []
+        pre_del: set[int] = set()
+        pre_sync: set[int] = set()
+        if orchestrator is not None:
+            try:
+                d_ids, s_ids = orchestrator.filter_snapshots()
+                pre_del, pre_sync = set(d_ids), set(s_ids)
+            except Exception:
+                pass
+        try:
+            st_r, raw_routes = self._authed_json_raw('GET', '/api/routes', timeout=4.0)
+            if st_r != 200 or not isinstance(raw_routes, list):
+                return None
+            st_q, raw_quotas = self._authed_json_raw('GET', '/api/quotas', timeout=4.0)
+            quotas = raw_quotas if (st_q == 200 and isinstance(raw_quotas, list)) else []
+            st_u, raw_users = self._authed_json_raw('GET', '/api/singbox/users', timeout=4.0)
+            singbox_users = raw_users if (st_u == 200 and isinstance(raw_users, list)) else []
+            daily_totals: list[dict[str, Any]] = []
+            if include_daily:
+                st_d, raw_daily = self._authed_json_raw('GET', '/api/traffic/daily?days=2', timeout=4.0)
+                if st_d == 200 and isinstance(raw_daily, list):
+                    daily_totals = [d for d in raw_daily if isinstance(d, dict)]
+        except FluxBridgeError:
+            return None
+
+        post_del: set[int] = set()
+        post_sync: set[int] = set()
+        if orchestrator is not None:
+            try:
+                d_ids, s_ids = orchestrator.filter_snapshots()
+                post_del, post_sync = set(d_ids), set(s_ids)
+            except Exception:
+                pass
+        del_ids = pre_del | post_del
+        sync_ids = pre_sync | post_sync
+        routes = [
+            rt for rt in raw_routes
+            if isinstance(rt, dict) and type(rt.get('id')) is int and int(rt['id']) not in del_ids
+        ]
+        quotas_clean = [
+            q for q in quotas
+            if isinstance(q, dict) and type(q.get('route_id')) is int and int(q['route_id']) not in del_ids
+        ]
+        return {
+            'nodes': nodes,
+            'routes': routes,
+            'quotas': quotas_clean,
+            'singbox_users': singbox_users,
+            'daily_totals': daily_totals,
+            'syncing_ids': sync_ids,
+        }
 
     def disable_legacy_alerts(self) -> bool:
         """Force-disable all legacy forwarder notification events over the bridge."""

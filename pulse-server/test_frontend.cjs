@@ -150,7 +150,7 @@ async function main(){
   assert(await ev("document.querySelectorAll('select:not(.psel-native)').length===0"));
   await ev("document.querySelector('#alert-tg-token').value='123456789:TestBotTokenabcdefghijklmnop';document.querySelector('#alert-tg-chat').value='100010001';document.querySelector('#alert-save-btn').click()");
   await until(()=>ev("document.querySelector('#alert-tg-status')?.textContent==='已配置启用' && document.querySelector('#alert-tg-token').value===''"));
-  assert(await ev("document.querySelectorAll('#view-system .panel-collapsible').length===3 && !$('flux-alert-panel') && !$('panel-body-sys_alert').hidden && $('panel-body-sys_backup').hidden && $('flux-audit-panel').hidden"));
+  assert(await ev("document.querySelectorAll('#view-system .panel-collapsible').length===3 && !$('flux-alert-panel') && !$('panel-body-sys_alert').hidden && $('panel-body-sys_backup').hidden && $('flux-audit-panel').hidden && $('alert-flux-rules-group').hidden"));
   // Per-rule node scope selector: switch node_offline to include, select all, switch route to exclude, save and reload
   await ev("document.querySelector('[data-scope-rule=node_offline][data-scope-mode=include]').click()");
   assert(await ev("!document.querySelector('[data-scope-drawer=node_offline]').hidden && document.querySelector('[data-scope-summary=node_offline]').textContent.includes('未选机器')"));
@@ -158,10 +158,15 @@ async function main(){
   assert(await ev("document.querySelector('[data-scope-summary=node_offline]').textContent==='仅通知 1 台'"));
   await ev("document.querySelector('[data-scope-rule=route][data-scope-mode=exclude]').click();document.querySelector('[data-scope-act=all][data-scope-rule=route]').click()");
   assert(await ev("document.querySelector('[data-scope-summary=route]').textContent==='排除 1 台' && document.querySelectorAll('#view-system [style]').length===0"));
+  // Unified forwarding alert rules appear when flux bridge is enabled and share per-rule scoping & daily hour
+  await ev("setFluxEnabled(true)");
+  assert(await ev("!$('alert-flux-rules-group').hidden && $('alert-rule-flux-route').checked && $('alert-flux-daily-hour').value==='9'"));
+  await ev("document.querySelector('[data-scope-rule=flux_route][data-scope-mode=include]').click();document.querySelector('[data-scope-act=all][data-scope-rule=flux_route]').click();$('alert-flux-daily-hour').value='14';$('alert-flux-daily-hour').dispatchEvent(new Event('change',{bubbles:true}))");
+  assert(await ev("document.querySelector('[data-scope-summary=flux_route]').textContent==='仅通知 1 台' && document.querySelectorAll('#view-system [style]').length===0"));
   await ev("document.querySelector('#alert-save-btn').click()");
-  await until(()=>ev("ui.alertData?.config?.rule_scopes?.node_offline?.mode==='include' && ui.alertData.config.rule_scopes.node_offline.node_ids.length===1 && ui.alertData.config.rule_scopes.route.mode==='exclude'"));
-  await ev("document.querySelector('[data-scope-act=clear][data-scope-rule=route]').click();document.querySelector('[data-scope-rule=route][data-scope-mode=all]').click();document.querySelector('[data-scope-rule=node_offline][data-scope-mode=all]').click();document.querySelector('#alert-save-btn').click()");
-  await until(()=>ev("ui.alertData?.config?.rule_scopes?.node_offline?.mode==='all' && ui.alertData.config.rule_scopes.route.mode==='all' && document.querySelector('[data-scope-drawer=node_offline]').hidden"));
+  await until(()=>ev("ui.alertData?.config?.rule_scopes?.node_offline?.mode==='include' && ui.alertData.config.rule_scopes.node_offline.node_ids.length===1 && ui.alertData.config.rule_scopes.route.mode==='exclude' && ui.alertData.config.rule_scopes.flux_route?.mode==='include' && ui.alertData.config.rule_scopes.flux_route.node_ids.length===1 && ui.alertData.config.flux_daily_hour===14"));
+  await ev("document.querySelector('[data-scope-act=clear][data-scope-rule=route]').click();document.querySelector('[data-scope-rule=route][data-scope-mode=all]').click();document.querySelector('[data-scope-rule=node_offline][data-scope-mode=all]').click();document.querySelector('[data-scope-rule=flux_route][data-scope-mode=all]').click();$('alert-flux-daily-hour').value='9';setFluxEnabled(false);document.querySelector('#alert-save-btn').click()");
+  await until(()=>ev("ui.alertData?.config?.rule_scopes?.node_offline?.mode==='all' && ui.alertData.config.rule_scopes.route.mode==='all' && ui.alertData.config.rule_scopes.flux_route?.mode==='all' && ui.alertData.config.flux_daily_hour===9 && document.querySelector('[data-scope-drawer=node_offline]').hidden && $('alert-flux-rules-group').hidden"));
   await ev("document.querySelector('.panel-toggle-btn[data-panel-toggle=sys_backup]').click()");
   assert(await ev("!$('panel-body-sys_backup').hidden"));
   await ev("document.querySelector('#backup-create-now').click()");

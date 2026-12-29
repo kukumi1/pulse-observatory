@@ -39,7 +39,8 @@
 | `pulse-server/observations.py` | Python 标准库 | 分省三网、国际锚点与自定义延迟样本校验、回程路由跳点解析与线路标签识别 |
 | `pulse-server/latency_rollup.py` | Python 标准库 | 历史延迟样本 5 分钟/小时分层聚合归档与 90 天生命周期清理 |
 | `pulse-server/traffic_ledger.py` | Python 标准库 | 永久日度上下行流量账本、计费周期偏移结算与超额自动停测速熔断 |
-| `pulse-server/flux_bridge.py` | Python 标准库 | `127.0.0.1` 回环 `HMAC-SHA256` 签名客户端、SSO 会话签发、首账号自举与机器 `1:1` 绑定对齐 |
+| `pulse-server/flux_bridge.py` | Python 标准库 | `127.0.0.1` 回环 `HMAC-SHA256` 签名客户端、SSO 会话签发与复用、首账号自举与机器 `1:1` 绑定对齐 |
+| `pulse-server/flux_alerts.py` | Python 标准库 | 转发链路失效/恢复（30s 防抖）、链路与 `sing-box` 配额/到期及每日汇总告警引擎，统一复用探针通知通道 |
 | `pulse-server/flux_proxy.py` | Python 标准库 | 单端口 `/fl/*`、`/sub/*`、SSE 事件流与 WebSocket（Web 终端 / 审计 Agent）零缓冲透明代理 |
 | `pulse-server/mcp_server.py` | Python 标准库 | 原生 `Streamable HTTP` MCP 协议引擎、`pmcp_` 多密钥 `SHA-256` 常量时间鉴权与 18 个全栈监控/转发编排 Tools |
 | `pulse-server/mcp_ssh.py` | Python 标准库 | 基于回环 WebSSH 的受控节点非交互 PTY 命令执行、命令位置级高危护栏与流式输出截断保护 |

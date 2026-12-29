@@ -2940,6 +2940,8 @@ let pendingConsoleFluxNodeId = null, fluxSSOPending = false, fluxSSOError = '';
 function setFluxEnabled(enabled) {
   ui.fluxEnabled = enabled;
   $('flux-audit-panel').hidden = !enabled;
+  const fluxRules = $('alert-flux-rules-group');
+  if (fluxRules) fluxRules.hidden = !enabled;
   const group = $('nav-flux-group');
   group.hidden = $('nav-flux-label').hidden = !enabled;
   if (enabled) {
@@ -8214,8 +8216,17 @@ function renderSystemAlerts(data) {
   if ($('alert-rule-traffic')) $('alert-rule-traffic').checked = rules.traffic !== false;
   if ($('alert-rule-block')) $('alert-rule-block').checked = rules.block !== false;
   if ($('alert-rule-route')) $('alert-rule-route').checked = rules.route !== false;
+  if ($('alert-rule-flux-route')) $('alert-rule-flux-route').checked = rules.flux_route !== false;
+  if ($('alert-rule-flux-quota')) $('alert-rule-flux-quota').checked = rules.flux_quota !== false;
+  if ($('alert-rule-flux-expiry')) $('alert-rule-flux-expiry').checked = rules.flux_expiry !== false;
+  if ($('alert-rule-flux-daily')) $('alert-rule-flux-daily').checked = rules.flux_daily !== false;
+  if ($('alert-flux-daily-hour') && Number.isInteger(cfg.flux_daily_hour)) {
+    $('alert-flux-daily-hour').value = String(cfg.flux_daily_hour);
+  }
   syncAlertRuleScopesFromConfig(cfg.rule_scopes || {});
   renderAlertRuleScopes();
+  const dailyItem = document.querySelector('.alert-rule-item[data-alert-rule="flux_daily"]');
+  if (dailyItem) dailyItem.classList.toggle('is-muted', !Boolean($('alert-rule-flux-daily')?.checked));
   if ($('alert-offline-grace') && cfg.offline_grace_sec) $('alert-offline-grace').value = String(cfg.offline_grace_sec);
   if ($('alert-expiry-days') && cfg.expiry_days) $('alert-expiry-days').value = String(cfg.expiry_days);
   if ($('alert-cooldown-sec') && cfg.cooldown_sec) $('alert-cooldown-sec').value = String(cfg.cooldown_sec);
@@ -8311,11 +8322,16 @@ function collectAlertFormPayload() {
       traffic: Boolean($('alert-rule-traffic')?.checked),
       block: Boolean($('alert-rule-block')?.checked),
       route: Boolean($('alert-rule-route')?.checked),
+      flux_route: Boolean($('alert-rule-flux-route')?.checked),
+      flux_quota: Boolean($('alert-rule-flux-quota')?.checked),
+      flux_expiry: Boolean($('alert-rule-flux-expiry')?.checked),
+      flux_daily: Boolean($('alert-rule-flux-daily')?.checked),
     },
     rule_scopes: collectAlertRuleScopes(),
     offline_grace_sec: Number($('alert-offline-grace')?.value || 120),
     expiry_days: Number($('alert-expiry-days')?.value || 7),
     cooldown_sec: Number($('alert-cooldown-sec')?.value || 300),
+    flux_daily_hour: Number($('alert-flux-daily-hour')?.value ?? 9),
   };
   const newTok = ($('alert-tg-token')?.value || '').trim();
   if (newTok) {
@@ -8336,6 +8352,27 @@ const ALERT_RULE_META = [
   { key: 'traffic', inputId: 'alert-rule-traffic', label: '流量配额预警' },
   { key: 'block', inputId: 'alert-rule-block', label: 'IP 封锁异常' },
   { key: 'route', inputId: 'alert-rule-route', label: '路由变更' },
+  {
+    key: 'flux_route',
+    inputId: 'alert-rule-flux-route',
+    label: '转发链路失效与恢复',
+    includeDesc: '仅经过下方勾选机器的转发链路会触发失效/恢复通知（新增机器默认不触发）。',
+    excludeDesc: '默认覆盖全部转发链路，凡经过下方勾选机器的链路将保持静默免打扰。',
+  },
+  {
+    key: 'flux_quota',
+    inputId: 'alert-rule-flux-quota',
+    label: '转发与代理流量预警',
+    includeDesc: '仅涉及下方勾选机器的转发链路与代理节点会触发流量预警/耗尽通知。',
+    excludeDesc: '默认覆盖全部转发链路与代理节点，涉及下方勾选机器的将保持静默免打扰。',
+  },
+  {
+    key: 'flux_expiry',
+    inputId: 'alert-rule-flux-expiry',
+    label: '代理节点到期提醒',
+    includeDesc: '仅部署在下方勾选机器上的 sing-box 代理节点会触发到期提醒。',
+    excludeDesc: '默认覆盖全部机器，部署在下方勾选机器上的代理节点将保持静默免打扰。',
+  },
 ];
 
 function ensureAlertRuleScopes() {
@@ -8436,8 +8473,8 @@ function renderAlertRuleScopeItem(key) {
   const desc = item.querySelector(`[data-scope-desc="${key}"]`);
   if (desc) {
     desc.textContent = st.mode === 'include'
-      ? '仅下方勾选的机器会发送此类通知（新增机器默认不触发）。'
-      : '默认覆盖全部机器，下方勾选的机器对此类通知保持静默免打扰。';
+      ? (meta.includeDesc || '仅下方勾选的机器会发送此类通知（新增机器默认不触发）。')
+      : (meta.excludeDesc || '默认覆盖全部机器，下方勾选的机器对此类通知保持静默免打扰。');
   }
 
   const searchInput = item.querySelector(`[data-scope-search="${key}"]`);
@@ -8533,7 +8570,14 @@ $('alert-rules-list')?.addEventListener('change', e => {
     return;
   }
   const meta = ALERT_RULE_META.find(m => m.inputId === target.id);
-  if (meta) renderAlertRuleScopeItem(meta.key);
+  if (meta) {
+    renderAlertRuleScopeItem(meta.key);
+    return;
+  }
+  if (target.id === 'alert-rule-flux-daily') {
+    const dailyItem = document.querySelector('.alert-rule-item[data-alert-rule="flux_daily"]');
+    if (dailyItem) dailyItem.classList.toggle('is-muted', !target.checked);
+  }
 });
 
 $('alert-rules-list')?.addEventListener('input', e => {
