@@ -491,18 +491,291 @@ def _format_duration(seconds: int) -> str:
 def _format_local_ts(ts: int | None) -> str:
     if not ts or ts <= 0:
         return '—'
-    return dt.datetime.fromtimestamp(int(ts), tz=_ALERT_TZ).strftime('%Y-%m-%d %H:%M:%S (UTC+8)')
+    return dt.datetime.fromtimestamp(int(ts), tz=_ALERT_TZ).strftime('%Y-%m-%d %H:%M:%S')
+
+
+def _format_progress_bar(pct: float, *, width: int = 10) -> str:
+    """Render a compact 10-cell Unicode progress bar for traffic quota alerts."""
+    clamped = max(0.0, min(100.0, float(pct)))
+    if clamped >= 100.0:
+        return f'{"█" * width} 100%'
+    filled = min(width - 1, int(round((clamped / 100.0) * width)))
+    if clamped > 0.0 and filled == 0:
+        filled = 1
+    pct_disp = min(99, int(round(clamped))) if clamped > 0.0 else 0
+    return f'{"█" * filled}{"░" * (width - filled)} {pct_disp}%'
+
+
+_TG_MAX_HTML_CHARS = 3800
+_TG_ENDPOINT_RE = re.compile(
+    r'(?:'
+    r'\[[0-9A-Fa-f:]+\]:\d{1,5}'
+    r'|(?:(?:\d{1,3}\.){3}\d{1,3})(?::\d{1,5})?'
+    r'|(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24}:\d{1,5}'
+    r')'
+)
+_TG_TS_RE = re.compile(r'^\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}(?::\d{2})?)?$')
+_TG_EXPIRY_VAL_RE = re.compile(r'^(\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}(?::\d{2})?)?)(.*)$')
+_TG_QUOTA_VAL_RE = re.compile(r'^([^（(]+?)(?:[（(]([^）)]+)[）)])?$')
+_TG_RATIO_RE = re.compile(r'\b(\d+\s*/\s*\d+)\b')
+_TG_TRAFFIC_PAIR_RE = re.compile(r'^(↑\s*[^↓]+?)\s+(↓\s*.+)$')
+_TG_ROUTE_ITEM_RE = re.compile(r'^•\s*\[([^\]]+)\]\s+(.+?)\s+\(([^)]+)\)：(.+?)\s*→\s*(.+)$')
+_TG_RECOVERED_LABEL_RE = re.compile(r'^已恢复为「(.+)」$')
+
+
+def _tg_esc(text: str) -> str:
+    return html.escape(text, quote=False)
+
+
+def _tg_highlight_endpoints(text: str) -> str:
+    """Wrap IP/host:port endpoints in <code> to prevent ugly auto-links and enable one-tap copy."""
+    out: list[str] = []
+    pos = 0
+    for m in _TG_ENDPOINT_RE.finditer(text):
+        if m.start() > pos:
+            out.append(_tg_esc(text[pos:m.start()]))
+        out.append(f'<code>{_tg_esc(m.group(0))}</code>')
+        pos = m.end()
+    if pos < len(text):
+        out.append(_tg_esc(text[pos:]))
+    return ''.join(out)
+
+
+def _tg_format_kv(label: str, value: str) -> str:
+    esc_lbl = _tg_esc(label)
+    if not value:
+        return f'{esc_lbl}：'
+
+    if label in ('路径', '来源', '账号', '价格'):
+        return f'{esc_lbl}：<code>{_tg_esc(value)}</code>'
+
+    if label in ('时间', '恢复', '心跳', '重置'):
+        cleaned = re.sub(r'\s*\(UTC\+8\)$', '', value).strip()
+        if _TG_TS_RE.fullmatch(cleaned):
+            return f'{esc_lbl}：<code>{_tg_esc(cleaned)}</code>'
+        return f'{esc_lbl}：{_tg_esc(cleaned)}'
+
+    if label == '到期':
+        cleaned = re.sub(r'\s*\(UTC\+8\)', '', value).strip()
+        m_exp = _TG_EXPIRY_VAL_RE.fullmatch(cleaned)
+        if m_exp:
+            return f'{esc_lbl}：<code>{_tg_esc(m_exp.group(1))}</code>{_tg_esc(m_exp.group(2))}'
+        return f'{esc_lbl}：{_tg_esc(cleaned)}'
+
+    if label in ('断线', '失联', '中断', '结论'):
+        m_rec = _TG_RECOVERED_LABEL_RE.fullmatch(value)
+        if m_rec:
+            return f'{esc_lbl}：已恢复为 <b>{_tg_esc(m_rec.group(1))}</b>'
+        return f'{esc_lbl}：<b>{_tg_esc(value)}</b>'
+
+    if label == '状态':
+        if '到期' in value or '过期' in value:
+            return f'{esc_lbl}：<b>{_tg_esc(value)}</b>'
+        return f'{esc_lbl}：{_tg_esc(value)}'
+
+    if label in ('用量', '额度'):
+        m_q = _TG_QUOTA_VAL_RE.fullmatch(value)
+        if m_q:
+            main_part = m_q.group(1).strip()
+            paren_part = (m_q.group(2) or '').strip()
+            if paren_part:
+                return f'{esc_lbl}：<code>{_tg_esc(main_part)}</code>（<b>{_tg_esc(paren_part)}</b>）'
+            return f'{esc_lbl}：<code>{_tg_esc(main_part)}</code>'
+        return f'{esc_lbl}：<code>{_tg_esc(value)}</code>'
+
+    if label == '进度':
+        if ' · ' in value:
+            bar_part, mode_part = value.split(' · ', 1)
+            return f'{esc_lbl}：<code>{_tg_esc(bar_part.strip())}</code> · {_tg_esc(mode_part.strip())}'
+        return f'{esc_lbl}：<code>{_tg_esc(value)}</code>'
+
+    if label == '剩余':
+        m_rem = _TG_QUOTA_VAL_RE.fullmatch(value)
+        if m_rem:
+            main_part = m_rem.group(1).strip()
+            paren_part = (m_rem.group(2) or '').strip()
+            if paren_part:
+                return f'{esc_lbl}：<code>{_tg_esc(main_part)}</code>（{_tg_esc(paren_part)}）'
+            return f'{esc_lbl}：<code>{_tg_esc(main_part)}</code>'
+        return f'{esc_lbl}：<code>{_tg_esc(value)}</code>'
+
+    if label == '可用':
+        m_rat = _TG_RATIO_RE.search(value)
+        if m_rat:
+            pre = _tg_esc(value[:m_rat.start()])
+            mid = _tg_esc(m_rat.group(1))
+            post = _tg_esc(value[m_rat.end():])
+            return f'{esc_lbl}：{pre}<code>{mid}</code>{post}'
+        return f'{esc_lbl}：{_tg_esc(value)}'
+
+    if label in ('集群', '转发机器'):
+        m_rat = _TG_RATIO_RE.search(value)
+        if m_rat:
+            pre = _tg_esc(value[:m_rat.start()])
+            mid = _tg_esc(m_rat.group(1))
+            post = _tg_esc(value[m_rat.end():])
+            return f'{esc_lbl}：{pre}<b>{mid}</b>{post}'
+        return f'{esc_lbl}：{_tg_esc(value)}'
+
+    if label in ('离线机器', '异常链路'):
+        items = [p.strip() for p in value.split('、') if p.strip()]
+        if items:
+            rendered = ' · '.join(f'<code>{_tg_esc(item)}</code>' for item in items)
+            return f'{esc_lbl}：{rendered}'
+        return f'{esc_lbl}：{_tg_esc(value)}'
+
+    if label == '转发链路':
+        parts: list[str] = []
+        pos = 0
+        for m in re.finditer(r'(\d+)(?=\s*条)', value):
+            if m.start() > pos:
+                parts.append(_tg_esc(value[pos:m.start()]))
+            parts.append(f'<b>{_tg_esc(m.group(1))}</b>')
+            pos = m.end()
+        if pos < len(value):
+            parts.append(_tg_esc(value[pos:]))
+        return f'{esc_lbl}：{"".join(parts)}'
+
+    if label == '昨日流量':
+        m_pair = _TG_TRAFFIC_PAIR_RE.fullmatch(value)
+        if m_pair:
+            return f'{esc_lbl}：<code>{_tg_esc(m_pair.group(1).strip())}</code>  <code>{_tg_esc(m_pair.group(2).strip())}</code>'
+        return f'{esc_lbl}：<code>{_tg_esc(value)}</code>'
+
+    if label == '变更':
+        m_cnt = re.search(r'(\d+)', value)
+        if m_cnt:
+            pre = _tg_esc(value[:m_cnt.start()])
+            mid = _tg_esc(m_cnt.group(1))
+            post = _tg_esc(value[m_cnt.end():])
+            return f'{esc_lbl}：{pre}<b>{mid}</b>{post}'
+        return f'{esc_lbl}：{_tg_esc(value)}'
+
+    if label == '待处理项':
+        chunks: list[str] = []
+        for seg in value.split(' · '):
+            m_num = re.search(r'(\d+)$', seg.strip())
+            if m_num:
+                s = seg.strip()
+                chunks.append(f'{_tg_esc(s[:m_num.start()])}<b>{_tg_esc(m_num.group(1))}</b>')
+            else:
+                chunks.append(_tg_esc(seg.strip()))
+        return f'{esc_lbl}：{" · ".join(chunks)}'
+
+    if label == '统计':
+        parts = []
+        pos = 0
+        for m in re.finditer(r'(\d+)(?=\s*次)', value):
+            if m.start() > pos:
+                parts.append(_tg_esc(value[pos:m.start()]))
+            parts.append(f'<b>{_tg_esc(m.group(1))}</b>')
+            pos = m.end()
+        if pos < len(value):
+            parts.append(_tg_esc(value[pos:]))
+        return f'{esc_lbl}：{"".join(parts)}'
+
+    return f'{esc_lbl}：{_tg_highlight_endpoints(value)}'
+
+
+def _tg_format_line(line: str) -> tuple[str, bool]:
+    """Format one logical alert line into safe Telegram HTML; returns (html_text, is_route_detail)."""
+    raw = line.strip()
+    if not raw:
+        return '', False
+    if len(raw) > 480:
+        raw = raw[:479] + '…'
+
+    m_rt = _TG_ROUTE_ITEM_RE.fullmatch(raw)
+    if m_rt:
+        tag, scope_dir, proto_fam, old_lbl, new_lbl = m_rt.groups()
+        rendered = (
+            f'• <b>[{_tg_esc(tag)}]</b> {_tg_esc(scope_dir)} <code>{_tg_esc(proto_fam)}</code>\n'
+            f'  <code>{_tg_esc(old_lbl)}</code> → <code>{_tg_esc(new_lbl)}</code>'
+        )
+        return rendered, True
+
+    if raw.startswith(('• ', '· ')):
+        return f'• {_tg_highlight_endpoints(raw[2:].strip())}', False
+
+    if raw.startswith('…'):
+        return _tg_esc(raw), True
+
+    if '：' in raw:
+        label, val = raw.split('：', 1)
+        if 1 <= len(label) <= 10 and ' ' not in label:
+            return _tg_format_kv(label, val.strip()), False
+
+    return _tg_highlight_endpoints(raw), False
+
+
+def _tg_join_blockquote(entries: list[str], budget: int, *, expandable: bool = False) -> str:
+    """Pack pre-escaped HTML lines into a properly closed Telegram blockquote within char budget."""
+    open_tag = '<blockquote expandable>' if expandable else '<blockquote>'
+    close_tag = '</blockquote>'
+    overhead = len(open_tag) + len(close_tag)
+    if not entries or budget <= overhead + 4:
+        return ''
+    kept: list[str] = []
+    used = overhead
+    truncated = False
+    for entry in entries:
+        sep = 1 if kept else 0
+        if used + sep + len(entry) > budget - 2:
+            truncated = True
+            break
+        kept.append(entry)
+        used += sep + len(entry)
+    if not kept:
+        return ''
+    if truncated and used + 2 <= budget:
+        kept.append('…')
+    body = '\n'.join(kept)
+    return f'{open_tag}{body}{close_tag}'
 
 
 def _render_telegram_html(title: str, lines: list[str], *, public_url: str = '') -> str:
-    out = [f'<b>{html.escape(title)}</b>']
+    """Render an alert as a clean Telegram HTML card without trailing public panel links."""
+    del public_url
+    clean_title = title.strip()
+    if len(clean_title) > 180:
+        clean_title = clean_title[:179] + '…'
+    header = f'<b>{_tg_esc(clean_title)}</b>'
+
+    summary_entries: list[str] = []
+    route_entries: list[str] = []
     for line in lines:
-        if line:
-            out.append(html.escape(line))
-    if public_url.startswith('https://'):
-        safe_url = html.escape(public_url.rstrip('/') + '/')
-        out.append(f'<a href="{safe_url}">打开心率跳动公开面板</a>')
-    return '\n'.join(out)[:3900]
+        rendered, is_route = _tg_format_line(line)
+        if not rendered:
+            continue
+        if is_route:
+            route_entries.append(rendered)
+        else:
+            summary_entries.append(rendered)
+
+    parts = [header]
+    remaining = _TG_MAX_HTML_CHARS - len(header)
+
+    if route_entries and len(route_entries) >= 4:
+        if summary_entries:
+            blk = _tg_join_blockquote(summary_entries, remaining - 1)
+            if blk:
+                parts.append(blk)
+                remaining -= len(blk) + 1
+        detail_blk = _tg_join_blockquote(route_entries, remaining - 1, expandable=True)
+        if detail_blk:
+            parts.append(detail_blk)
+    else:
+        combined = list(summary_entries)
+        if route_entries:
+            if combined:
+                combined.append('')
+            combined.extend(route_entries)
+        if combined:
+            blk = _tg_join_blockquote(combined, remaining - 1)
+            if blk:
+                parts.append(blk)
+
+    return '\n'.join(parts)
 
 
 def _post_json(
@@ -796,9 +1069,9 @@ class AlertDispatcher:
             return {'ok': False, 'error': '请先填写并启用 Telegram Bot 或 Webhook 参数', 'results': []}
         title = '🔔 心率跳动 · 测试告警通知'
         lines = [
-            '这是一条来自心率跳动监控控制台的测试通知，说明告警通道配置正常。',
-            f'集群状态：在线 {online_count} / {node_count} 台',
-            f'发送时间：{_format_local_ts(ts)}',
+            '状态：告警通道配置正常',
+            f'集群：在线 {online_count} / {node_count} 台',
+            f'时间：{_format_local_ts(ts)}',
         ]
         results = deliver_to_channels(
             cfg,
@@ -929,9 +1202,9 @@ def evaluate_periodic_alerts(
                             node_name=name,
                             title=f'🟢 机器恢复上线 · {name}',
                             lines=[
-                                f'机器：{name}（{meta}）',
-                                f'断线时长：{_format_duration(now_ts - down_since)}',
-                                f'恢复时间：{_format_local_ts(now_ts)}',
+                                f'归属：{meta}',
+                                f'断线：{_format_duration(now_ts - down_since)}',
+                                f'恢复：{_format_local_ts(now_ts)}',
                             ],
                             extra={'down_seconds': max(0, now_ts - down_since)},
                             at=now_ts,
@@ -961,9 +1234,9 @@ def evaluate_periodic_alerts(
                             node_name=name,
                             title=f'🔴 机器掉线告警 · {name}',
                             lines=[
-                                f'机器：{name}（{meta}）',
-                                f'最后心跳：{_format_local_ts(int(seen))}',
-                                f'已失联：{_format_duration(down_for)}',
+                                f'归属：{meta}',
+                                f'失联：{_format_duration(down_for)}',
+                                f'心跳：{_format_local_ts(int(seen))}',
                             ],
                             extra={'last_seen': int(seen), 'down_seconds': down_for},
                             at=now_ts,
@@ -1005,7 +1278,7 @@ def evaluate_periodic_alerts(
                         else:
                             status_txt = f'将在 {days_left} 天后到期'
                             prefix = '⏰ 机器即将到期'
-                        renew_txt = '已开启自动续费，请注意核对续费状态' if bool(row['auto_renew']) else '未开启自动续费'
+                        renew_txt = '已开启自动续费，请注意核对' if bool(row['auto_renew']) else '未开启自动续费'
                         price_txt = str(row['price'] or '').strip() or '未设置'
                         dispatcher.enqueue(
                             event_type='expiry_reminder',
@@ -1014,9 +1287,10 @@ def evaluate_periodic_alerts(
                             node_name=name,
                             title=f'{prefix} · {name}',
                             lines=[
-                                f'机器：{name}（{meta}）',
-                                f'状态：{status_txt}（到期日 {exp_raw}，{renew_txt}）',
-                                f'价格参考：{price_txt}',
+                                f'归属：{meta}',
+                                f'状态：{status_txt}',
+                                f'到期：{exp_raw}（{renew_txt}）',
+                                f'价格：{price_txt}',
                             ],
                             extra={'expires_at': exp_raw, 'days_left': days_left, 'auto_renew': bool(row['auto_renew'])},
                             at=now_ts,
@@ -1035,7 +1309,7 @@ def evaluate_periodic_alerts(
             wpct = int(qinfo.get('warn_pct') or 85)
             mode_lbl = str(qinfo.get('mode_label') or '')
             next_rst = str(qinfo.get('next_reset') or '')
-            rst_txt = f'下次重置：{next_rst} 00:00 (UTC+8)' if next_rst else '重置方式：一次性总流量（不自动重置）'
+            rst_txt = f'重置：{next_rst} 00:00' if next_rst else '重置：一次性总流量（不自动重置）'
             prev_val = str(prev_tr.get('last_value') or '') if prev_tr else ''
             exh_token = f'{cyc_key}:exhausted'
             warn_token = f'{cyc_key}:warn'
@@ -1050,9 +1324,10 @@ def evaluate_periodic_alerts(
                             node_name=name,
                             title=f'🛑 流量已耗尽并自动停测 · {name}',
                             lines=[
-                                f'机器：{name}（{meta}）',
-                                f'本周期用量：{format_bytes_human(used_b)} / {format_bytes_human(lim_b)}（{pct:.1f}% · {mode_lbl}）',
-                                '保护动作：已自动停止该机器一切耗流探测任务，仅维持基础心跳在线状态。',
+                                f'归属：{meta}',
+                                f'用量：{format_bytes_human(used_b)} / {format_bytes_human(lim_b)}（{pct:.1f}%）',
+                                f'进度：{_format_progress_bar(pct)} · {mode_lbl}' if mode_lbl else f'进度：{_format_progress_bar(pct)}',
+                                '动作：已自动暂停耗流探测，仅维持基础心跳',
                                 rst_txt,
                             ],
                             extra={'used_bytes': used_b, 'limit_bytes': lim_b, 'usage_pct': pct, 'cycle': cyc_key},
@@ -1070,9 +1345,10 @@ def evaluate_periodic_alerts(
                             node_name=name,
                             title=f'🟠 流量即将耗尽预警 · {name}',
                             lines=[
-                                f'机器：{name}（{meta}）',
-                                f'本周期用量：{format_bytes_human(used_b)} / {format_bytes_human(lim_b)}（{pct:.1f}% ≥ 阈值 {wpct}% · {mode_lbl}）',
-                                f'剩余可用：{format_bytes_human(rem_b)}',
+                                f'归属：{meta}',
+                                f'用量：{format_bytes_human(used_b)} / {format_bytes_human(lim_b)}（{pct:.1f}%）',
+                                f'进度：{_format_progress_bar(pct)} · {mode_lbl}' if mode_lbl else f'进度：{_format_progress_bar(pct)}',
+                                f'剩余：{format_bytes_human(rem_b)}（阈值 {wpct}%）',
                                 rst_txt,
                             ],
                             extra={'used_bytes': used_b, 'limit_bytes': lim_b, 'usage_pct': pct, 'cycle': cyc_key},
@@ -1135,11 +1411,11 @@ def evaluate_block_alerts(
                     )
                     total_pts = sum(1 for t in targets if isinstance(t, dict) and int(t.get('tcp_total') or 0) > 0)
                     lines = [
-                        f'机器：{name}（{meta}）',
-                        f'协议栈：IPv{f_num} · 结论：{label}',
+                        f'归属：{meta}',
+                        f'结论：{label}',
                     ]
                     if total_pts:
-                        lines.append(f'国内测试点可用率：{ok_pts} / {total_pts} 路 TCP 可连')
+                        lines.append(f'可用：{ok_pts} / {total_pts} 路 TCP 可连')
                     if note:
                         lines.append(f'说明：{note}')
                     dispatcher.enqueue(
@@ -1166,9 +1442,9 @@ def evaluate_block_alerts(
                         node_name=name,
                         title=f'🟢 IPv{f_num} 封锁检测恢复正常 · {name}',
                         lines=[
-                            f'机器：{name}（{meta}）',
-                            f'协议栈：IPv{f_num} · 前次状态已恢复为「{label}」',
-                            f'检测时间：{_format_local_ts(now)}',
+                            f'归属：{meta}',
+                            f'结论：已恢复为「{label}」',
+                            f'时间：{_format_local_ts(now)}',
                         ],
                         extra={'family': f_num, 'previous_kind': prev_kind},
                         at=now,
@@ -1231,8 +1507,8 @@ def evaluate_route_alerts(
         else f'🔀 路由变更通知 · {name}'
     )
     lines = [
-        f'机器：{name}（{meta}）',
-        f'本轮共检测到 {len(ranked)} 条链路变化：',
+        f'归属：{meta}',
+        f'变更：共 {len(ranked)} 条链路变化',
     ]
     for ev in ranked[:6]:
         _, tag = _route_change_rank(ev)
@@ -1246,7 +1522,7 @@ def evaluate_route_alerts(
             f'• [{tag}] {scope_txt} {dir_txt} ({proto}/{fam})：{ev.get("old_label")} → {ev.get("new_label")}'
         )
     if len(ranked) > 6:
-        lines.append(f'…其余 {len(ranked) - 6} 条变化可在面板路由详情中查看。')
+        lines.append(f'…其余 {len(ranked) - 6} 条变化可在面板路由详情中查看')
     _upsert_state(
         c,
         skey,

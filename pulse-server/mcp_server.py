@@ -67,7 +67,7 @@ ROOT = Path(__file__).resolve().parent
 SUPPORTED_MCP_VERSIONS: tuple[str, ...] = ('2025-06-18', '2025-03-26', '2024-11-05')
 DEFAULT_MCP_VERSION = '2025-06-18'
 MCP_SERVER_NAME = 'pulse-observatory'
-MCP_SERVER_VERSION = '1.4.4'
+MCP_SERVER_VERSION = '1.4.5'
 MCP_INSTRUCTIONS = (
     '心率跳动（Pulse Observatory）原生运维与网络观测 MCP 服务。'
     '提供集群与单机实时遥测、国内三网分时/晚高峰延迟、单线程测速、去回程路由追踪、'
@@ -557,11 +557,11 @@ class McpRuntime:
                 rule_key='',
                 node_id=None,
                 node_name='',
-                title='⚠️ MCP 接口连续鉴权失败告警',
+                title='🛡️ MCP 接口连续鉴权失败告警',
                 lines=[
-                    f'来源地址：{ip}',
-                    f'失败统计：该 IP 近 5 分钟连续失败 {ip_cnt} 次（全局累计 {g_cnt} 次）',
-                    '系统已自动启用 MCP 独立防爆破限流保护。若非本人配置调试，请检查管理台「个人中心 → MCP 接入」密钥状态。',
+                    f'来源：{ip}',
+                    f'统计：近 5 分钟连续失败 {ip_cnt} 次（全局累计 {g_cnt} 次）',
+                    '动作：已启用 MCP 防爆破限流，请核查「个人中心 → MCP 接入」密钥状态',
                 ],
                 extra={'ip': ip, 'ip_failures': ip_cnt, 'global_failures': g_cnt},
             )

@@ -28,6 +28,8 @@ if str(ROOT) not in sys.path:
 from alerts import (  # noqa: E402
     ALERT_RULE_KEYS,
     SCOPED_ALERT_RULE_KEYS,
+    _format_progress_bar,
+    _render_telegram_html,
     evaluate_periodic_alerts,
     is_free_node_price,
     load_alert_config,
@@ -232,6 +234,10 @@ class OpsFeaturesTest(unittest.TestCase):
         self.assertEqual(tg_req['path'], f'/bot{bot_tok}/sendMessage')
         self.assertEqual(tg_req['json']['chat_id'], '100010001')  # type: ignore[index]
         self.assertEqual(tg_req['json']['parse_mode'], 'HTML')  # type: ignore[index]
+        tg_text = str(tg_req['json']['text'])  # type: ignore[index]
+        self.assertIn('<blockquote>', tg_text)
+        self.assertNotIn('打开心率跳动公开面板', tg_text)
+        self.assertNotIn('<a href=', tg_text)
 
         wh_req = next(r for r in self.sink.requests if r['path'] == '/wh')
         expected_sig = 'sha256=' + hmac.new(wh_secret.encode('utf-8'), wh_req['raw'], hashlib.sha256).hexdigest()  # type: ignore[arg-type]
@@ -496,6 +502,85 @@ class OpsFeaturesTest(unittest.TestCase):
         self.assertFalse(any('封锁检测异常 · Scope-A' in t for t in titles), titles)
         self.assertTrue(any('路由劣化告警 · Scope-A' in t for t in titles), titles)
         self.assertFalse(any('路由劣化告警 · Scope-B' in t for t in titles), titles)
+
+    def test_telegram_html_card_rendering(self) -> None:
+        # 1. Public panel link is omitted even when public_url is HTTPS.
+        card = _render_telegram_html(
+            '🟢 机器恢复上线 · DATA-JP',
+            ['归属：日本 · DATAWAVE', '断线：15 分', '恢复：2026-12-30 02:16:22'],
+            public_url='https://pulse.example.com',
+        )
+        self.assertNotIn('打开心率跳动公开面板', card)
+        self.assertNotIn('<a href=', card)
+        self.assertNotIn('pulse.example.com', card)
+        self.assertEqual(
+            card,
+            '<b>🟢 机器恢复上线 · DATA-JP</b>\n'
+            '<blockquote>归属：日本 · DATAWAVE\n'
+            '断线：<b>15 分</b>\n'
+            '恢复：<code>2026-12-30 02:16:22</code></blockquote>',
+        )
+
+        # 2. Forwarding outage wraps IP:port endpoints in <code> to avoid auto-links.
+        route_down = _render_telegram_html(
+            '🔴 转发链路失效 · DATA-PPF-SG-V6',
+            [
+                '路径：DATA-SG → 61.13.40.219:22023',
+                '原因：DATA-SG 连不上落地 61.13.40.219:22023',
+                '时间：2026-12-30 14:52:42 (UTC+8)',
+            ],
+            public_url='https://pulse.example.com',
+        )
+        self.assertIn('路径：<code>DATA-SG → 61.13.40.219:22023</code>', route_down)
+        self.assertIn('原因：DATA-SG 连不上落地 <code>61.13.40.219:22023</code>', route_down)
+        self.assertIn('时间：<code>2026-12-30 14:52:42</code>', route_down)
+
+        # 3. Daily summary renders clean code pills and bold ratios.
+        daily = _render_telegram_html(
+            '📊 转发每日汇总 · 12-30',
+            [
+                '转发机器：12 / 14 在线',
+                '离线机器：DMIT-JP、Panstar-SG',
+                '转发链路：12 条启用 · 全部正常',
+                '昨日流量：↑ 5.73 GB  ↓ 3.27 GB',
+            ],
+        )
+        self.assertIn('转发机器：<b>12 / 14</b> 在线', daily)
+        self.assertIn('离线机器：<code>DMIT-JP</code> · <code>Panstar-SG</code>', daily)
+        self.assertIn('转发链路：<b>12</b> 条启用 · 全部正常', daily)
+        self.assertIn('昨日流量：<code>↑ 5.73 GB</code>  <code>↓ 3.27 GB</code>', daily)
+
+        # 4. Route changes with >= 4 items collapse details into expandable blockquote.
+        many_routes = _render_telegram_html(
+            '⚠️ 路由劣化告警 · Node<1>',
+            [
+                '归属：日本 · ISP',
+                '变更：共 4 条链路变化',
+                '• [劣化] 四川电信 回程 (TCP/v4)：电信 CN2 GIA → 电信 163',
+                '• [优化] 广东联通 回程 (TCP/v4)：联通 4837 → 联通 9929',
+                '• [恢复] 上海移动 回程 (TCP/v4)：移动 CMI → 移动 CMIN2',
+                '• [变更] 北京电信 回程 (TCP/v6)：普通 → 绕道',
+            ],
+        )
+        self.assertIn('Node&lt;1&gt;', many_routes)
+        self.assertIn('<blockquote expandable>', many_routes)
+        self.assertEqual(many_routes.count('</blockquote>'), 2)
+
+        # 5. Progress bar boundaries & safe truncation keeps all HTML tags balanced.
+        self.assertEqual(_format_progress_bar(0), '░░░░░░░░░░ 0%')
+        self.assertEqual(_format_progress_bar(90), '█████████░ 90%')
+        self.assertEqual(_format_progress_bar(99.6), '█████████░ 99%')
+        self.assertEqual(_format_progress_bar(105), '██████████ 100%')
+
+        huge = _render_telegram_html(
+            '🚨 超长消息测试',
+            [f'说明：第 {i} 行内容 198.51.100.{i % 250}:443 <tag>' for i in range(120)],
+        )
+        self.assertLessEqual(len(huge), 3900)
+        self.assertEqual(huge.count('<blockquote'), huge.count('</blockquote>'))
+        self.assertEqual(huge.count('<code>'), huge.count('</code>'))
+        self.assertEqual(huge.count('<b>'), huge.count('</b>'))
+        self.assertNotIn('<tag>', huge)
 
     def test_batch_operations_and_version_check(self) -> None:
         latest = self.srv.latest_agent_version

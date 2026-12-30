@@ -4256,12 +4256,12 @@ class Handler(BaseHTTPRequestHandler):
                 rule_key='',
                 node_id=None,
                 node_name='',
-                title='⚠️ 管理后台连续登录失败告警',
+                title='🛡️ 管理后台连续登录失败告警',
                 lines=[
-                    f'来源地址：{ip}',
-                    f'尝试账号：{safe_user or "未填写"}',
-                    f'失败统计：该 IP 近 5 分钟连续失败 {ip_cnt} 次（全局累计 {g_cnt} 次）',
-                    '系统已自动启用限流防爆破保护。若非本人操作，请检查管理端口访问情况。',
+                    f'来源：{ip}',
+                    f'账号：{safe_user or "未填写"}',
+                    f'统计：近 5 分钟连续失败 {ip_cnt} 次（全局累计 {g_cnt} 次）',
+                    '动作：已启用限流防爆破保护，请核查管理端口访问情况',
                 ],
                 extra={'ip': ip, 'ip_failures': ip_cnt, 'global_failures': g_cnt},
             )

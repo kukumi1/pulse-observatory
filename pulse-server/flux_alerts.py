@@ -17,6 +17,7 @@ from alerts import (
     _ALERT_TZ,
     _format_duration,
     _format_local_ts,
+    _format_progress_bar,
     _upsert_state,
     load_alert_config,
     rule_allows_nodes,
@@ -316,8 +317,8 @@ def _build_level_subjects(
                         'event_type': 'flux_quota_warn',
                         'title': f'🟠 代理节点流量预警 · {label}',
                         'lines': [
-                            f'代理节点：{label}（已用 {pct}%）',
-                            f'当前用量：{format_bytes_human(used_total)} / {format_bytes_human(quota_total)}',
+                            f'用量：{format_bytes_human(used_total)} / {format_bytes_human(quota_total)}（{pct}%）',
+                            f'进度：{_format_progress_bar(pct)}',
                         ],
                         'extra': {'kind': 'singbox', 'user_id': uid, 'used_bytes': used_total, 'quota_bytes': quota_total},
                     },
@@ -325,8 +326,9 @@ def _build_level_subjects(
                         'event_type': 'flux_quota_exhausted',
                         'title': f'🔴 代理节点流量已耗尽 · {label}',
                         'lines': [
-                            f'代理节点：{label}',
-                            f'额度 {format_bytes_human(quota_total)} 已用完，转发面板已自动停用。',
+                            f'额度：{format_bytes_human(quota_total)}（100%）',
+                            f'进度：{_format_progress_bar(100)}',
+                            '状态：转发面板已自动停用',
                         ],
                         'extra': {'kind': 'singbox', 'user_id': uid, 'used_bytes': used_total, 'quota_bytes': quota_total},
                     },
@@ -341,7 +343,7 @@ def _build_level_subjects(
                 lvl = 2
             elif left <= SINGBOX_EXPIRY_WARN_SEC:
                 lvl = 1
-            exp_local = dt.datetime.fromtimestamp(exp_ts, tz=_ALERT_TZ).strftime('%Y-%m-%d %H:%M (UTC+8)')
+            exp_local = dt.datetime.fromtimestamp(exp_ts, tz=_ALERT_TZ).strftime('%Y-%m-%d %H:%M')
             subjects.append({
                 'key': f'sbe:{uid}',
                 'rule_key': 'flux_expiry',
@@ -355,8 +357,8 @@ def _build_level_subjects(
                         'event_type': 'flux_expiry_warn',
                         'title': f'⏰ 代理节点即将到期 · {label}',
                         'lines': [
-                            f'代理节点：{label}',
-                            f'到期时间：{exp_local}',
+                            f'到期：{exp_local}',
+                            '提示：距离到期不足 72 小时，请及时处理',
                         ],
                         'extra': {'kind': 'singbox', 'user_id': uid, 'expires_at': int(exp_ts)},
                     },
@@ -364,8 +366,8 @@ def _build_level_subjects(
                         'event_type': 'flux_expiry_expired',
                         'title': f'⛔ 代理节点已到期 · {label}',
                         'lines': [
-                            f'代理节点：{label}',
-                            f'到期时间：{exp_local}，转发面板已自动停用。',
+                            f'到期：{exp_local}',
+                            '状态：转发面板已自动停用',
                         ],
                         'extra': {'kind': 'singbox', 'user_id': uid, 'expires_at': int(exp_ts)},
                     },
@@ -414,8 +416,8 @@ def _build_level_subjects(
                     'event_type': 'flux_quota_warn',
                     'title': f'🟠 转发链路流量预警 · {rname}',
                     'lines': [
-                        f'转发链路：{rname}（已用 {pct}%）',
-                        f'本周期用量：{format_bytes_human(used_bytes)} / {format_bytes_human(raw_quota)}',
+                        f'用量：{format_bytes_human(used_bytes)} / {format_bytes_human(raw_quota)}（{pct}%）',
+                        f'进度：{_format_progress_bar(pct)}',
                     ],
                     'extra': {'kind': 'route', 'route_id': rid, 'used_bytes': used_bytes, 'quota_bytes': raw_quota},
                 },
@@ -423,8 +425,9 @@ def _build_level_subjects(
                     'event_type': 'flux_quota_exhausted',
                     'title': f'🔴 转发链路流量已耗尽 · {rname}',
                     'lines': [
-                        f'转发链路：{rname}',
-                        f'本周期额度 {format_bytes_human(raw_quota)} 已用完，转发面板已自动停止，下个周期将自动恢复。',
+                        f'额度：{format_bytes_human(raw_quota)}（100%）',
+                        f'进度：{_format_progress_bar(100)}',
+                        '状态：已自动停止，下个周期恢复',
                     ],
                     'extra': {'kind': 'route', 'route_id': rid, 'used_bytes': used_bytes, 'quota_bytes': raw_quota},
                 },
@@ -449,9 +452,14 @@ def _build_daily_summary_lines(
 
     offline_names = [str(n.get('name') or f'#{n.get("id")}') for n in nodes if str(n.get('status') or '') == 'offline']
     online_count = max(0, len(nodes) - len(offline_names))
-    node_line = f'转发机器：{online_count} / {len(nodes)} 在线'
+    lines: list[str] = []
     if offline_names:
-        node_line += f'（离线：{"、".join(offline_names)}）'
+        lines.append(f'转发机器：{online_count} / {len(nodes)} 在线')
+        lines.append(f'离线机器：{"、".join(offline_names)}')
+    elif nodes:
+        lines.append(f'转发机器：{online_count} / {len(nodes)} 全部在线')
+    else:
+        lines.append('转发机器：0 台')
 
     enabled_routes = [r for r in routes if isinstance(r, dict) and bool(r.get('enabled'))]
     failing_names: list[str] = []
@@ -460,13 +468,12 @@ def _build_daily_summary_lines(
         if st == 'failing':
             failing_names.append(str(rt.get('name') or f'#{rt.get("id")}'))
     if failing_names:
-        route_line = f'转发链路：{len(enabled_routes)} 条启用，{len(failing_names)} 条异常（{"、".join(failing_names)}）'
+        lines.append(f'转发链路：{len(enabled_routes)} 条启用 · {len(failing_names)} 条异常')
+        lines.append(f'异常链路：{"、".join(failing_names)}')
     elif enabled_routes:
-        route_line = f'转发链路：{len(enabled_routes)} 条启用，全部正常'
+        lines.append(f'转发链路：{len(enabled_routes)} 条启用 · 全部正常')
     else:
-        route_line = '转发链路：0 条启用'
-
-    lines = [node_line, route_line]
+        lines.append('转发链路：0 条启用')
 
     yesterday = (local_dt.date() - dt.timedelta(days=1)).isoformat()
     y_entry = next(
@@ -476,15 +483,20 @@ def _build_daily_summary_lines(
     if y_entry and (y_entry.get('counted', True) is not False):
         b_in = max(0, int(y_entry.get('bytes_in') or 0))
         b_out = max(0, int(y_entry.get('bytes_out') or 0))
-        lines.append(f'昨日链路流量：↑ {format_bytes_human(b_in)} ↓ {format_bytes_human(b_out)}')
+        lines.append(f'昨日流量：↑ {format_bytes_human(b_in)}  ↓ {format_bytes_human(b_out)}')
 
     near_quota = sum(1 for s in level_subjects if s['kind'] == 'quota' and s['level'] == 1)
     spent_quota = sum(1 for s in level_subjects if s['kind'] == 'quota' and s['level'] == 2)
     expiring_nodes = sum(1 for s in level_subjects if s['kind'] == 'expiry' and s['level'] == 1)
     if near_quota + spent_quota + expiring_nodes > 0:
-        lines.append(
-            f'需要处理：流量将用完 {near_quota}、已用完 {spent_quota}、代理节点 3 天内到期 {expiring_nodes}'
-        )
+        pending_parts: list[str] = []
+        if near_quota:
+            pending_parts.append(f'将用完 {near_quota}')
+        if spent_quota:
+            pending_parts.append(f'已用完 {spent_quota}')
+        if expiring_nodes:
+            pending_parts.append(f'3 天内到期 {expiring_nodes}')
+        lines.append(f'待处理项：{" · ".join(pending_parts)}')
 
     extra: dict[str, object] = {
         'date': local_dt.date().isoformat(),
@@ -598,10 +610,17 @@ class FluxAlertEvaluator:
             rname = str(sub['name'])
             chain_desc = str(sub['chain_desc'])
             if ev['failing']:
-                lines = [f'转发链路：{rname}' + (f'（{chain_desc}）' if chain_desc else '')]
-                for reason in sub['reasons']:
-                    lines.append(f'· {reason}')
-                lines.append(f'检测时间：{_format_local_ts(now_ts)}')
+                lines: list[str] = []
+                if chain_desc:
+                    lines.append(f'路径：{chain_desc}')
+                reasons_list = list(sub['reasons'])
+                if len(reasons_list) == 1:
+                    lines.append(f'原因：{reasons_list[0]}')
+                elif reasons_list:
+                    lines.append('原因：')
+                    for reason in reasons_list:
+                        lines.append(f'• {reason}')
+                lines.append(f'时间：{_format_local_ts(now_ts)}')
                 dispatcher.enqueue(
                     event_type='flux_route_down',
                     rule_key='flux_route',
@@ -610,17 +629,17 @@ class FluxAlertEvaluator:
                     node_name=rname,
                     title=f'🔴 转发链路失效 · {rname}',
                     lines=lines,
-                    extra={'route_id': sub['route_id'], 'reasons': list(sub['reasons'])},
+                    extra={'route_id': sub['route_id'], 'reasons': reasons_list},
                     at=now_ts,
                 )
                 counts['route_down'] += 1
             else:
                 lasted_sec = int(ev['lasted'])
-                lines = [
-                    f'转发链路：{rname}' + (f'（{chain_desc}）' if chain_desc else ''),
-                    f'中断时长：{_format_outage_cn(lasted_sec)}',
-                    f'恢复时间：{_format_local_ts(now_ts)}',
-                ]
+                lines = []
+                if chain_desc:
+                    lines.append(f'路径：{chain_desc}')
+                lines.append(f'中断：{_format_outage_cn(lasted_sec)}')
+                lines.append(f'恢复：{_format_local_ts(now_ts)}')
                 dispatcher.enqueue(
                     event_type='flux_route_recovery',
                     rule_key='flux_route',

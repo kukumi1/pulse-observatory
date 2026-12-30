@@ -501,7 +501,9 @@ class FluxAlertsTest(unittest.TestCase):
         self.assertIn('代理节点即将到期 · sb-hk（HK-Node）', joined)
         self.assertNotIn('sb-jp-muted', joined)
         self.assertIn('转发每日汇总 · 12-20', joined)
-        self.assertIn('昨日链路流量', joined)
+        self.assertIn('昨日流量', joined)
+        self.assertIn('<blockquote>', joined)
+        self.assertNotIn('打开心率跳动公开面板', joined)
 
     def test_bridge_snapshot_reuses_sso_and_recovers_on_401(self) -> None:
         now = time.time()

@@ -2,6 +2,11 @@
 
 All notable changes to **Pulse Observatory (心率跳动)** are documented in this file.
 
+## [1.4.5] - 2026-12-30
+
+### Changed
+- **Redesigned Telegram Alert Card Layout & Removed Public Panel Link (`alerts.py`, `flux_alerts.py`, `server.py`, `mcp_server.py`)**: Upgraded all Telegram Bot alert notifications from plain text to structured native Telegram HTML `<blockquote>` cards (with automatic `<blockquote expandable>` collapsing for 4+ route changes), concise aligned Chinese key-value labels, deduplicated node/route headers, inline `<code>` wrapping for `IP:Port`/paths/timestamps/traffic metrics/progress bars (eliminating unwanted auto-links while enabling one-tap copy), bold emphasis on outage durations/verdicts/ratios, balanced tag-safe truncation, and complete removal of the trailing `打开心率跳动公开面板` link while keeping Webhook and Admin Alert Logs clean plain text.
+
 ## [1.4.4] - 2026-12-30
 
 ### Added
