@@ -1153,6 +1153,7 @@ class PulseServer(ThreadingHTTPServer):
         self.public_nodes_cache = None
         self.public_live_cache = None
         self.report_summary_cache = None
+        self.block_summary_cache = None
         self.route_detail_cache = {}
         self.traffic_cache = None
         self.admin_traffic_cache = None
@@ -1225,6 +1226,16 @@ class PulseServer(ThreadingHTTPServer):
         self.assets['/admin'] = self.assets['/admin'].replace(
             b'__PULSE_RESET_CMD__', self.reset_cli_cmd.encode('utf-8')
         )
+        self.assets_gz: dict[str, tuple[bytes, bytes]] = {
+            url: (blob, gzip.compress(blob, compresslevel=6))
+            for url, blob in self.assets.items()
+            if url != '/favicon.ico' and len(blob) > 1400
+        }
+        self.public_bundle_assets_gz: dict[str, tuple[bytes, bytes]] = {
+            url: (blob, gzip.compress(blob, compresslevel=6))
+            for url, (blob, mime) in self.public_bundle_assets.items()
+            if mime.startswith(('text/', 'image/svg')) and len(blob) > 1400
+        }
         with self.connection() as c:
             c.execute('PRAGMA journal_mode=WAL')
             c.executescript(SCHEMA+ADMIN_SCHEMA+TRAFFIC_LEDGER_SCHEMA)
@@ -2227,9 +2238,28 @@ class PulseServer(ThreadingHTTPServer):
             pub_ids = [r['id'] for r in c.execute('SELECT id FROM nodes WHERE published=1 ORDER BY id').fetchall()]
         if not pub_ids or self._closing:
             return
+        t_key = _node_set_key(pub_ids)
+        now_mono = time.monotonic()
         with self.live_lock:
-            refresh_sum = not self._net_summary_refreshing
-            refresh_mat = not self._net_matrix_refreshing
+            cur_ver = self.obs_version
+            sum_c = self.network_summary_cache
+            mat_c = self.network_matrix_cache
+            sum_stale = (
+                sum_c is None
+                or sum_c[0] != t_key
+                or (sum_c[1] != cur_ver and now_mono - sum_c[2] >= SUMMARY_CACHE_FRESH_SECONDS)
+                or (now_mono - sum_c[2] >= SUMMARY_CACHE_STALE_SECONDS - 60)
+            )
+            mat_stale = (
+                mat_c is not None
+                and (
+                    mat_c[0] != t_key
+                    or (mat_c[1] != cur_ver and now_mono - mat_c[2] >= SUMMARY_CACHE_FRESH_SECONDS)
+                    or (now_mono - mat_c[2] >= SUMMARY_CACHE_STALE_SECONDS - 60)
+                )
+            )
+            refresh_sum = sum_stale and not self._net_summary_refreshing
+            refresh_mat = mat_stale and not self._net_matrix_refreshing
             if refresh_sum:
                 self._net_summary_refreshing = True
             if refresh_mat:
@@ -2301,19 +2331,43 @@ class PulseServer(ThreadingHTTPServer):
         if self._backup_thread is not None and self._backup_thread.is_alive():
             self._backup_thread.join(timeout=3.0)
         super().server_close()
-    def invalidate_public_nodes(self, *, clear_reports: bool = False, clear_routes: int | None = None) -> None:
-        """Drop serialized public /api/nodes and optional report/route caches on state mutation."""
+    def invalidate_public_nodes(
+        self,
+        *,
+        clear_reports: bool = False,
+        clear_blocks: bool = False,
+        clear_routes: int | None = None,
+    ) -> None:
+        """Drop serialized public /api/nodes and optional report/block/route caches on state mutation."""
         with self.live_lock:
             self.public_nodes_cache = None
             self.public_live_cache = None
             self.pulses_cache.clear()
             if clear_reports:
                 self.report_summary_cache = None
+            if clear_blocks:
+                self.block_summary_cache = None
             if clear_routes is not None:
                 self.route_detail_cache.pop(clear_routes, None)
+    def trigger_summary_refresh_async(self, pub_ids: list[int] | None = None) -> None:
+        """Schedule a singleflight background rebuild of network_summary_cache without blocking readers."""
+        if self._closing or not self.public_url.startswith('https://'):
+            return
+        with self.live_lock:
+            if self._net_summary_refreshing:
+                return
+            self._net_summary_refreshing = True
+        Thread(
+            target=self._refresh_summary_async,
+            args=(list(pub_ids) if pub_ids is not None else None,),
+            name='pulse-net-summary',
+            daemon=True,
+        ).start()
     def bump_obs_version(self, *, invalidate: bool = False) -> None:
-        """Advance observation cache version; optionally clear cached snapshots immediately."""
+        """Advance observation cache version; optionally refresh or clear cached snapshots."""
         is_prod = self.public_url.startswith('https://')
+        trigger_sum = False
+        trigger_mat = False
         with self.live_lock:
             self.obs_version += 1
             self.compare_latency_cache.clear()
@@ -2322,11 +2376,22 @@ class PulseServer(ThreadingHTTPServer):
             if invalidate or not is_prod:
                 self.pulses_cache.clear()
             if invalidate:
-                self.network_summary_cache = None
-                self.network_matrix_cache = None
                 self.latency_cache.clear()
-                self.report_summary_cache = None
                 self.route_detail_cache.clear()
+                if not is_prod:
+                    self.network_summary_cache = None
+                    self.network_matrix_cache = None
+                elif not self._closing:
+                    if not self._net_summary_refreshing:
+                        self._net_summary_refreshing = True
+                        trigger_sum = True
+                    if self.network_matrix_cache is not None and not self._net_matrix_refreshing:
+                        self._net_matrix_refreshing = True
+                        trigger_mat = True
+        if trigger_sum:
+            Thread(target=self._refresh_summary_async, args=(None,), name='pulse-net-summary', daemon=True).start()
+        if trigger_mat:
+            Thread(target=self._refresh_matrix_async, args=(None,), name='pulse-net-matrix', daemon=True).start()
     def clear_node_peer_state(self, node_id: int) -> None:
         """Remove queued or cached peer probes involving node_id (caller may hold or not hold live_lock)."""
         with self.live_lock:
@@ -2352,8 +2417,193 @@ class PulseServer(ThreadingHTTPServer):
         with self.live_lock:
             for bucket in self.last_task_runs.values():
                 bucket.pop(node_id, None)
+    @staticmethod
+    def _overlay_live_latency_summary(
+        base: dict | None,
+        live_lat: dict | None,
+        now_epoch: int,
+    ) -> dict | None:
+        """Overlay in-memory live_latencies onto a cached network_summary without mutating cache."""
+        if not live_lat:
+            return base
+        out = dict(base) if isinstance(base, dict) else {'cn': {}, 'intl': {}, 'custom': []}
+        ll_cn = live_lat.get('cn')
+        if isinstance(ll_cn, dict) and ll_cn:
+            base_cn = out.get('cn')
+            cn_copy = dict(base_cn) if isinstance(base_cn, dict) else {}
+            cn_changed = False
+            for reg, cars in ll_cn.items():
+                if not isinstance(cars, dict):
+                    continue
+                base_reg = cn_copy.get(reg)
+                reg_copy = None
+                for car, fams in cars.items():
+                    if not isinstance(fams, dict):
+                        continue
+                    base_car = base_reg.get(car) if isinstance(base_reg, dict) else None
+                    car_copy = None
+                    for fam, info in fams.items():
+                        if not isinstance(info, dict):
+                            continue
+                        next_at = int(info.get('at') or 0)
+                        if next_at <= 0:
+                            continue
+                        slot = base_car.get(fam) if isinstance(base_car, dict) else None
+                        if slot is None:
+                            if now_epoch - next_at > 3600:
+                                continue
+                            last_ms = info.get('last_ms')
+                            loss_v = info.get('loss')
+                            new_all = {
+                                'median_ms': last_ms,
+                                'fail_rate': float(loss_v) if (last_ms is None and isinstance(loss_v, (int, float))) else (0.0 if last_ms is not None else None),
+                                'samples': 1,
+                                'last_at': next_at,
+                            }
+                            if last_ms is not None:
+                                new_all['last_ms'] = last_ms
+                            new_slot = {
+                                'all': new_all,
+                                'peak': {'median_ms': None, 'fail_rate': None, 'samples': 0},
+                                'route_label': '',
+                            }
+                        else:
+                            all_box = slot.get('all') if isinstance(slot.get('all'), dict) else {}
+                            prev_at = int(all_box.get('last_at') or 0)
+                            if next_at < prev_at:
+                                continue
+                            last_ms = info.get('last_ms')
+                            if next_at == prev_at and (last_ms is None or all_box.get('last_ms') == last_ms):
+                                continue
+                            new_all = dict(all_box)
+                            new_all['last_at'] = next_at
+                            if last_ms is not None:
+                                new_all['last_ms'] = last_ms
+                                if new_all.get('median_ms') is None:
+                                    new_all['median_ms'] = last_ms
+                            new_slot = dict(slot)
+                            new_slot['all'] = new_all
+                        if reg_copy is None:
+                            reg_copy = dict(base_reg) if isinstance(base_reg, dict) else {}
+                        if car_copy is None:
+                            car_copy = dict(base_car) if isinstance(base_car, dict) else {}
+                        car_copy[fam] = new_slot
+                    if car_copy is not None:
+                        reg_copy[car] = car_copy
+                if reg_copy is not None:
+                    cn_copy[reg] = reg_copy
+                    cn_changed = True
+            if cn_changed:
+                out['cn'] = cn_copy
+        ll_ct = live_lat.get('custom')
+        base_ct = out.get('custom')
+        if isinstance(ll_ct, dict) and ll_ct and isinstance(base_ct, list) and base_ct:
+            ct_copy = None
+            for idx, item in enumerate(base_ct):
+                if not isinstance(item, dict):
+                    continue
+                info = ll_ct.get(str(item.get('target_id')))
+                if not isinstance(info, dict):
+                    continue
+                next_at = int(info.get('at') or 0)
+                prev_at = int(item.get('last_at') or 0)
+                if next_at <= 0 or next_at < prev_at:
+                    continue
+                last_ms = info.get('last_ms')
+                if next_at == prev_at and item.get('last_ms') == last_ms:
+                    continue
+                if ct_copy is None:
+                    ct_copy = list(base_ct)
+                upd = dict(item)
+                upd['last_at'] = next_at
+                upd['last_ms'] = last_ms
+                if upd.get('median_ms') is None and last_ms is not None:
+                    upd['median_ms'] = last_ms
+                ct_copy[idx] = upd
+            if ct_copy is not None:
+                out['custom'] = ct_copy
+        return out
+
+    def build_public_nodes_blob(self, now_epoch: int, is_prod: bool) -> tuple[bytes, bytes | None, str]:
+        """Assemble and serialize the public /api/nodes snapshot using warm caches."""
+        with self.connection() as c:
+            rows, sort_cfg, traffic_summaries, quotas_raw, latencies = self._node_snapshot(c, ordered=True)
+            pub_ids = [r['id'] for r in rows]
+            t_key = _node_set_key(pub_ids)
+            if not rows:
+                summaries = {}
+                block_summaries = {}
+            else:
+                rep_sig = tuple(c.execute('SELECT count(*), coalesce(max(collected_at),0) FROM node_reports').fetchone())
+                with self.live_lock:
+                    rc = self.report_summary_cache
+                if rc and rc[0] == (t_key, rep_sig):
+                    summaries = rc[1]
+                else:
+                    summaries = summarize_reports(
+                        c.execute(
+                            'SELECT r.node_id,r.kind,r.family,r.collected_at,r.payload '
+                            'FROM node_reports r JOIN nodes n ON n.id=r.node_id WHERE n.published=1'
+                        ).fetchall()
+                    )
+                    with self.live_lock:
+                        self.report_summary_cache = ((t_key, rep_sig), summaries)
+                blk_sig = tuple(c.execute('SELECT count(*), coalesce(max(checked_at),0) FROM block_checks').fetchone())
+                with self.live_lock:
+                    bc = self.block_summary_cache
+                if bc and bc[0] == (t_key, blk_sig):
+                    block_summaries = bc[1]
+                else:
+                    block_summaries = query_block_summaries(c, pub_ids, public=True)
+                    with self.live_lock:
+                        self.block_summary_cache = ((t_key, blk_sig), block_summaries)
+            net_summaries = self.get_network_summaries(c, pub_ids) if rows else {}
+            site_cfg = load_site_branding(c)
+            cn_cfg = load_cn_latency_display(c)
+            intl_cfg = load_intl_latency_config(c)
+        cn_disp = cn_cfg['items']
+        cn_node_set = set(cn_cfg['node_ids'])
+        cn_iv_val = int(cn_cfg['interval_sec'])
+        intl_on = bool(intl_cfg['enabled'])
+        today_bj = datetime.datetime.fromtimestamp(now_epoch, datetime.timezone(datetime.timedelta(hours=8))).date()
+        payload = {
+            'nodes': [
+                node_json(
+                    r,
+                    report_summary=summaries.get(r['id']),
+                    network_summary=self._overlay_live_latency_summary(
+                        net_summaries.get(r['id']), latencies.get(r['id']), now_epoch
+                    ),
+                    traffic_summary=traffic_summaries.get(r['id']),
+                    block_summary=block_summaries.get(r['id']),
+                    traffic_quota=public_traffic_quota(quotas_raw.get(r['id']), today_bj),
+                    cn_enabled=bool(cn_disp) and (r['id'] in cn_node_set),
+                    cn_probe_interval=cn_iv_val,
+                )
+                for r in rows
+            ],
+            'node_sort': sort_cfg,
+            'site': site_cfg,
+            'cn_display': cn_disp,
+            'intl_enabled': intl_on,
+        }
+        raw_bytes = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        gz_bytes = gzip.compress(raw_bytes, compresslevel=1) if len(raw_bytes) > 1400 else None
+        etag = _weak_etag(raw_bytes)
+        if is_prod:
+            next_off = min(
+                (
+                    int(r['last_seen']) + ONLINE_SECONDS
+                    for r in rows
+                    if r['agent_hash'] and r['last_seen'] and now_epoch - r['last_seen'] < ONLINE_SECONDS
+                ),
+                default=now_epoch + 60,
+            )
+            with self.live_lock:
+                self.public_nodes_cache = (min(next_off, now_epoch + 1), raw_bytes, gz_bytes, etag)
+        return raw_bytes, gz_bytes, etag
     def _warmup_caches(self) -> None:
-        """Pre-populate public summary & matrix caches right after server boot."""
+        """Pre-populate public summary, /api/nodes snapshot & matrix caches right after server boot."""
         if self._closing:
             return
         try:
@@ -2372,6 +2622,8 @@ class PulseServer(ThreadingHTTPServer):
                     with self.live_lock:
                         if self.network_summary_cache is None:
                             self.network_summary_cache = (t_key, ver, time.monotonic(), summaries)
+            if not self._closing:
+                self.build_public_nodes_blob(int(time.time()), self.public_url.startswith('https://'))
             with self._matrix_build_lock:
                 with self.live_lock:
                     need_mat = self.network_matrix_cache is None
@@ -2384,9 +2636,8 @@ class PulseServer(ThreadingHTTPServer):
                             self.network_matrix_cache = (t_key, ver, time.monotonic(), matrix)
         except Exception:
             logging.debug('Background cache warmup skipped', exc_info=True)
-    def _refresh_summary_async(self, pub_ids: list[int]) -> None:
+    def _refresh_summary_async(self, pub_ids: list[int] | None = None) -> None:
         """Recompute build_network_summaries in background without blocking HTTP readers."""
-        t_key = _node_set_key(pub_ids)
         try:
             if self._closing:
                 return
@@ -2396,17 +2647,28 @@ class PulseServer(ThreadingHTTPServer):
                 with self.live_lock:
                     ver = self.obs_version
                 with self.connection() as c:
-                    summaries = build_network_summaries(c, pub_ids)
+                    ids = (
+                        [r['id'] for r in c.execute('SELECT id FROM nodes WHERE published=1 ORDER BY id').fetchall()]
+                        if pub_ids is None
+                        else list(pub_ids)
+                    )
+                    if not ids:
+                        with self.live_lock:
+                            self.network_summary_cache = ((), ver, time.monotonic(), {})
+                            self.public_nodes_cache = None
+                        return
+                    t_key = _node_set_key(ids)
+                    summaries = build_network_summaries(c, ids)
                 with self.live_lock:
                     self.network_summary_cache = (t_key, ver, time.monotonic(), summaries)
+                    self.public_nodes_cache = None
         except Exception:
             logging.debug('Async network summary refresh failed', exc_info=True)
         finally:
             with self.live_lock:
                 self._net_summary_refreshing = False
-    def _refresh_matrix_async(self, pub_ids: list[int]) -> None:
+    def _refresh_matrix_async(self, pub_ids: list[int] | None = None) -> None:
         """Recompute build_network_matrix in background without blocking HTTP readers."""
-        t_key = _node_set_key(pub_ids)
         try:
             if self._closing:
                 return
@@ -2416,7 +2678,20 @@ class PulseServer(ThreadingHTTPServer):
                 with self.live_lock:
                     ver = self.obs_version
                 with self.connection() as c:
-                    matrix = build_network_matrix(c, pub_ids)
+                    ids = (
+                        [r['id'] for r in c.execute('SELECT id FROM nodes WHERE published=1 ORDER BY id').fetchall()]
+                        if pub_ids is None
+                        else list(pub_ids)
+                    )
+                    if not ids:
+                        with self.live_lock:
+                            self.network_matrix_cache = (
+                                (), ver, time.monotonic(),
+                                {'origin_to_node': {}, 'node_to_node': {}, 'generated_at': int(time.time())},
+                            )
+                        return
+                    t_key = _node_set_key(ids)
+                    matrix = build_network_matrix(c, ids)
                 with self.live_lock:
                     self.network_matrix_cache = (t_key, ver, time.monotonic(), matrix)
         except Exception:
@@ -2434,13 +2709,14 @@ class PulseServer(ThreadingHTTPServer):
         with self.live_lock:
             cur_ver = self.obs_version
             cached = self.network_summary_cache
-            if cached and cached[0] == t_key:
+            if cached:
+                same_nodes = cached[0] == t_key
                 age = now_mono - cached[2]
                 if not is_prod:
-                    if cached[1] == cur_ver and age < SUMMARY_CACHE_FRESH_SECONDS:
+                    if same_nodes and cached[1] == cur_ver and age < SUMMARY_CACHE_FRESH_SECONDS:
                         return cached[3]
                 else:
-                    if age < SUMMARY_CACHE_FRESH_SECONDS or (cached[1] == cur_ver and age < SUMMARY_CACHE_STALE_SECONDS):
+                    if same_nodes and (age < SUMMARY_CACHE_FRESH_SECONDS or (cached[1] == cur_ver and age < SUMMARY_CACHE_STALE_SECONDS)):
                         return cached[3]
                     if not self._net_summary_refreshing:
                         self._net_summary_refreshing = True
@@ -2471,13 +2747,14 @@ class PulseServer(ThreadingHTTPServer):
         with self.live_lock:
             cur_ver = self.obs_version
             cached = self.network_matrix_cache
-            if cached and cached[0] == t_key:
+            if cached:
+                same_nodes = cached[0] == t_key
                 age = now_mono - cached[2]
                 if not is_prod:
-                    if cached[1] == cur_ver and age < SUMMARY_CACHE_FRESH_SECONDS:
+                    if same_nodes and cached[1] == cur_ver and age < SUMMARY_CACHE_FRESH_SECONDS:
                         base = cached[3]
                 else:
-                    if age < SUMMARY_CACHE_FRESH_SECONDS or (cached[1] == cur_ver and age < SUMMARY_CACHE_STALE_SECONDS):
+                    if same_nodes and (age < SUMMARY_CACHE_FRESH_SECONDS or (cached[1] == cur_ver and age < SUMMARY_CACHE_STALE_SECONDS)):
                         base = cached[3]
                     else:
                         if not self._net_matrix_refreshing:
@@ -4124,10 +4401,16 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         encoding=None
-        if len(body)>1400 and kind.startswith('application/json') and 'gzip' in (self.headers.get('Accept-Encoding') or '').lower():
-            # Large observation payloads (1-minute latency, routes) compress ~8-10x;
-            # without this slow cross-border links truncated multi-MB JSON mid-stream.
-            body=precompressed_gzip if precompressed_gzip is not None else gzip.compress(body,compresslevel=5)
+        compressible_kind = kind.startswith((
+            'application/json',
+            'text/javascript',
+            'text/css',
+            'text/html',
+            'image/svg+xml',
+        ))
+        if len(body)>1400 and compressible_kind and 'gzip' in (self.headers.get('Accept-Encoding') or '').lower():
+            # Large JSON and JS/CSS assets compress ~4-10x; precompressed blobs avoid per-request CPU.
+            body=precompressed_gzip if precompressed_gzip is not None else gzip.compress(body,compresslevel=1)
             encoding='gzip'
         self.send_response(code)
         for k,v in {'Content-Type':kind,'Content-Length':str(len(body)),'Cache-Control':cache,'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':sec_csp}.items():
@@ -5015,85 +5298,47 @@ class Handler(BaseHTTPRequestHandler):
                 return handle_flux_proxy(self, flux_route)
         if method in ('GET','HEAD') and path in self.server.public_bundle_assets:
             blob, mime = self.server.public_bundle_assets[path]
-            return self.send_blob(200, blob, f'{mime}; charset=utf-8', cache='public, max-age=31536000, immutable')
+            gz_pair = self.server.public_bundle_assets_gz.get(path)
+            pre_gz = gz_pair[1] if (gz_pair is not None and gz_pair[0] is blob) else None
+            return self.send_blob(
+                200,
+                blob,
+                f'{mime}; charset=utf-8',
+                cache='public, max-age=31536000, immutable',
+                precompressed_gzip=pre_gz,
+            )
         if method in ('GET','HEAD') and path in self.server.assets:
             if path=='/favicon.ico':
                 return self.send_blob(200,self.server.assets[path],'image/x-icon')
+            blob = self.server.assets[path]
+            gz_pair = self.server.assets_gz.get(path)
+            pre_gz = gz_pair[1] if (gz_pair is not None and gz_pair[0] is blob) else None
             kind={'/ui.js':'text/javascript','/ui.css':'text/css','/admin.js':'text/javascript','/admin.css':'text/css','/favicon.svg':'image/svg+xml','/agent.py':'text/plain','/install-agent.sh':'text/plain','/enroll.sh':'text/plain','/uninstall-agent.sh':'text/plain','/update-agent.sh':'text/plain','/pulse-agent.service':'text/plain'}.get(path,'text/html')
             cache='no-store'
             ver=self.server.asset_versions.get(path)
             if ver and parse_qs(urlsplit(self.path).query).get('v',[''])[0]==ver:
                 cache='public, max-age=31536000, immutable'
-            return self.send_blob(200,self.server.assets[path],kind+'; charset=utf-8',cache=cache,
+            return self.send_blob(200,blob,kind+'; charset=utf-8',cache=cache,
+                                  precompressed_gzip=pre_gz,
                                   allow_same_origin_frame=path == '/admin')
         if method == 'GET' and path in ('/api/nodes/stream', '/api/admin/stream'):
             admin = path == '/api/admin/stream'
             if admin:
                 self.admin_auth()
             return self.server.sse.attach(self, 'admin' if admin else 'public')
-        if method in ('GET','HEAD') and path in ('/healthz','/api/nodes'):
+        if method in ('GET','HEAD') and path == '/healthz':
             with self.server.connection() as c:
-                if path=='/healthz':
-                    c.execute('SELECT 1 FROM nodes LIMIT 1').fetchone()
-                    return self.reply(200,{'ok':True})
-                now_epoch=int(time.time())
-                is_prod=self.server.public_url.startswith('https://')
-                if is_prod:
-                    with self.server.live_lock:
-                        pnc=self.server.public_nodes_cache
-                    if pnc and now_epoch<pnc[0]:
-                        return self.send_blob(200,pnc[1],'application/json; charset=utf-8',precompressed_gzip=pnc[2],etag=pnc[3])
-                rows, sort_cfg, traffic_summaries, quotas_raw, _ = self.server._node_snapshot(c, ordered=True)
-                pub_ids=[r['id'] for r in rows]
-                t_key=_node_set_key(pub_ids)
-                if not rows:
-                    summaries={}
-                else:
-                    rep_sig=tuple(c.execute('SELECT count(*), coalesce(max(collected_at),0) FROM node_reports').fetchone())
-                    with self.server.live_lock:
-                        rc=self.server.report_summary_cache
-                    if rc and rc[0]==(t_key,rep_sig):
-                        summaries=rc[1]
-                    else:
-                        summaries=summarize_reports(c.execute('SELECT r.node_id,r.kind,r.family,r.collected_at,r.payload FROM node_reports r JOIN nodes n ON n.id=r.node_id WHERE n.published=1').fetchall())
-                        with self.server.live_lock:
-                            self.server.report_summary_cache=((t_key,rep_sig),summaries)
-                net_summaries=self.server.get_network_summaries(c,pub_ids) if rows else {}
-                block_summaries=query_block_summaries(c,pub_ids,public=True) if rows else {}
-                site_cfg=load_site_branding(c)
-                cn_cfg=load_cn_latency_display(c)
-                intl_cfg=load_intl_latency_config(c)
-            cn_disp=cn_cfg['items']
-            cn_node_set=set(cn_cfg['node_ids'])
-            cn_iv_val=int(cn_cfg['interval_sec'])
-            intl_on=bool(intl_cfg['enabled'])
-            today_bj=datetime.datetime.fromtimestamp(now_epoch, datetime.timezone(datetime.timedelta(hours=8))).date()
-            payload={
-                'nodes':[
-                    node_json(
-                        r,
-                        report_summary=summaries.get(r['id']),
-                        network_summary=net_summaries.get(r['id']),
-                        traffic_summary=traffic_summaries.get(r['id']),
-                        block_summary=block_summaries.get(r['id']),
-                        traffic_quota=public_traffic_quota(quotas_raw.get(r['id']),today_bj),
-                        cn_enabled=bool(cn_disp) and (r['id'] in cn_node_set),
-                        cn_probe_interval=cn_iv_val,
-                    )
-                    for r in rows
-                ],
-                'node_sort':sort_cfg,
-                'site':site_cfg,
-                'cn_display':cn_disp,
-                'intl_enabled':intl_on,
-            }
-            raw_bytes=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode('utf-8')
-            gz_bytes=gzip.compress(raw_bytes,compresslevel=5) if len(raw_bytes)>1400 else None
-            etag=_weak_etag(raw_bytes)
+                c.execute('SELECT 1 FROM nodes LIMIT 1').fetchone()
+            return self.reply(200,{'ok':True})
+        if method in ('GET','HEAD') and path == '/api/nodes':
+            now_epoch=int(time.time())
+            is_prod=self.server.public_url.startswith('https://')
             if is_prod:
-                next_off=min((int(r['last_seen'])+ONLINE_SECONDS for r in rows if r['agent_hash'] and r['last_seen'] and now_epoch-r['last_seen']<ONLINE_SECONDS),default=now_epoch+60)
                 with self.server.live_lock:
-                    self.server.public_nodes_cache=(min(next_off,now_epoch+1),raw_bytes,gz_bytes,etag)
+                    pnc=self.server.public_nodes_cache
+                if pnc and now_epoch<pnc[0]:
+                    return self.send_blob(200,pnc[1],'application/json; charset=utf-8',precompressed_gzip=pnc[2],etag=pnc[3])
+            raw_bytes,gz_bytes,etag=self.server.build_public_nodes_blob(now_epoch,is_prod)
             return self.send_blob(200,raw_bytes,'application/json; charset=utf-8',precompressed_gzip=gz_bytes,etag=etag)
         if method=='GET' and path=='/api/nodes/live':
             now_epoch=int(time.time())
@@ -5105,7 +5350,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_blob(200,plc[1],'application/json; charset=utf-8',precompressed_gzip=plc[2],etag=plc[3])
             payload = self.server.live_payload('public')
             raw_bytes=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode('utf-8')
-            gz_bytes=gzip.compress(raw_bytes,compresslevel=5) if len(raw_bytes)>1400 else None
+            gz_bytes=gzip.compress(raw_bytes,compresslevel=1) if len(raw_bytes)>1400 else None
             etag=_weak_etag(raw_bytes)
             if is_prod:
                 with self.server.live_lock:
@@ -5367,7 +5612,7 @@ class Handler(BaseHTTPRequestHandler):
                 replace_node_block_checks(c, row['id'], families, now)
                 evaluate_block_alerts(c, self.server.alert_dispatcher, row['id'], families, now)
             self.server.record_task_run('block', row['id'], now)
-            self.server.invalidate_public_nodes()
+            self.server.invalidate_public_nodes(clear_blocks=True)
             return self.reply(200,{'ok':True,'families':[{'family':f['family'],'kind':f['kind'],'label':f['label']} for f in families]})
         if method=='POST' and path=='/api/agent/forward-enroll':
             agent=self.bearer(); body=self.body(32768)
@@ -5533,10 +5778,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200,{'ok':True,'accepted':len(items),'round_at':round_at})
         if method=='POST' and path=='/api/agent/observations':
             agent=self.bearer(); body=self.body(262144)
-            now=int(time.time()); bucket=now//OBS_BUCKET_SECONDS*OBS_BUCKET_SECONDS
+            now=int(time.time())
             live_updates=[]
+            sample_rows=[]
+            # Validate and prepare batch outside SQLite write lock to keep writer lock sub-millisecond.
             with self.server.connection() as c:
-                c.execute('BEGIN IMMEDIATE')
                 row=c.execute('SELECT id,published,tests_config_json FROM nodes WHERE agent_hash=?',(agent,)).fetchone()
                 if not row: raise Problem(401,'此机器的凭据无效或已撤销')
                 cn_cfg=load_cn_latency_display(c)
@@ -5550,42 +5796,58 @@ class Handler(BaseHTTPRequestHandler):
                     "AND (t.category!='custom' OR EXISTS(SELECT 1 FROM target_nodes tn WHERE tn.target_id=t.id AND tn.node_id=?))",
                     (row['id'], row['id']),
                 )}
-                try: latencies,traces=validate_observation_batch(body,valid,now)
-                except ValueError as e: raise Problem(400,str(e)) from None
-                stored_samples=0
-                for item in latencies:
-                    if item['status']=='unavailable':
-                        continue
-                    tgt=valid[item['target_id']]
-                    cat=tgt['category']
-                    if cat=='custom':
-                        eff_iv=int(tgt.get('interval_sec') or 60)
-                    elif cat=='cn':
-                        eff_iv=cn_fast_iv if (cn_fast_active and f"{tgt.get('region') or ''}{tgt.get('carrier') or ''}" in cn_fast_items) else 60
-                    else:
-                        eff_iv=60
-                    if eff_iv<=5:
-                        step=5
-                    elif eff_iv<=10:
-                        step=10
-                    elif eff_iv<=15:
-                        step=15
-                    elif eff_iv<=30:
-                        step=30
-                    else:
-                        step=OBS_BUCKET_SECONDS
-                    b=item['measured_at']//step*step
-                    c.execute('INSERT INTO latency_samples(node_id,target_id,family,bucket,measured_at,status,rtt_ms,sent,lost) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(node_id,target_id,family,bucket) DO UPDATE SET measured_at=excluded.measured_at,status=excluded.status,rtt_ms=excluded.rtt_ms,sent=excluded.sent,lost=excluded.lost',(row['id'],item['target_id'],item['family'],b,item['measured_at'],item['status'],item['rtt_ms'],item['sent'],item['lost']))
-                    stored_samples+=1
-                    live_updates.append((tgt, item))
-                route_events=[]
-                for tr in traces:
-                    route_events.extend(record_route_trace(c, row['id'], valid[tr['target_id']], tr))
-                if route_events:
-                    evaluate_route_alerts(c, self.server.alert_dispatcher, row['id'], route_events, now)
+            try: latencies,traces=validate_observation_batch(body,valid,now)
+            except ValueError as e: raise Problem(400,str(e)) from None
+            for item in latencies:
+                if item['status']=='unavailable':
+                    continue
+                tgt=valid[item['target_id']]
+                cat=tgt['category']
+                if cat=='custom':
+                    eff_iv=int(tgt.get('interval_sec') or 60)
+                elif cat=='cn':
+                    eff_iv=cn_fast_iv if (cn_fast_active and f"{tgt.get('region') or ''}{tgt.get('carrier') or ''}" in cn_fast_items) else 60
+                else:
+                    eff_iv=60
+                if eff_iv<=5:
+                    step=5
+                elif eff_iv<=10:
+                    step=10
+                elif eff_iv<=15:
+                    step=15
+                elif eff_iv<=30:
+                    step=30
+                else:
+                    step=OBS_BUCKET_SECONDS
+                b=item['measured_at']//step*step
+                sample_rows.append((row['id'],item['target_id'],item['family'],b,item['measured_at'],item['status'],item['rtt_ms'],item['sent'],item['lost']))
+                live_updates.append((tgt, item))
+            stored_samples=len(sample_rows)
+            if sample_rows or traces:
+                with self.server.connection() as c:
+                    c.execute('BEGIN IMMEDIATE')
+                    cur_row=c.execute('SELECT id,published FROM nodes WHERE id=? AND agent_hash=?',(row['id'],agent)).fetchone()
+                    if not cur_row: raise Problem(401,'此机器的凭据无效或已撤销')
+                    row=cur_row
+                    if sample_rows:
+                        c.executemany(
+                            'INSERT INTO latency_samples(node_id,target_id,family,bucket,measured_at,status,rtt_ms,sent,lost) '
+                            'VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(node_id,target_id,family,bucket) DO UPDATE SET '
+                            'measured_at=excluded.measured_at,status=excluded.status,rtt_ms=excluded.rtt_ms,'
+                            'sent=excluded.sent,lost=excluded.lost',
+                            sample_rows,
+                        )
+                    route_events=[]
+                    for tr in traces:
+                        route_events.extend(record_route_trace(c, row['id'], valid[tr['target_id']], tr))
+                    if route_events:
+                        evaluate_route_alerts(c, self.server.alert_dispatcher, row['id'], route_events, now)
             if traces:
                 self.server.record_task_run('route', row['id'], now)
+            need_summary_refresh=False
+            next_snap={}
             if stored_samples:
+                updated_cats=set()
                 with self.server.live_lock:
                     for ck in [k for k in self.server.latency_cache if k[0]==row['id']]:
                         self.server.latency_cache.pop(ck, None)
@@ -5595,6 +5857,8 @@ class Handler(BaseHTTPRequestHandler):
                     in_live=dict(node_live.get('intl') or {})
                     for tgt, item in live_updates:
                         cat=tgt['category']
+                        if cat in ('cn','custom','intl'):
+                            updated_cats.add(cat)
                         fam=item['family']
                         at=int(item['measured_at'])
                         s_cnt=item['sent'] if type(item.get('sent')) is int and item['sent']>=1 else 1
@@ -5652,23 +5916,28 @@ class Handler(BaseHTTPRequestHandler):
                                         'at': at,
                                     }
                                     in_live[ikey]=i_map
-                    next_snap={}
                     if cn_live: next_snap['cn']=cn_live
                     if ct_live: next_snap['custom']=ct_live
                     if in_live: next_snap['intl']=in_live
                     if next_snap:
                         self.server.live_latencies[row['id']]=next_snap
+                    # Only trigger an async summary refresh for published nodes whose newly reported
+                    # category is absent from the cached summary. Never wipe warm caches synchronously.
                     cached_sum = self.server.network_summary_cache
-                    node_sum = (cached_sum[3].get(row['id']) or {}) if cached_sum else None
-                    need_immediate = bool(
-                        node_sum is not None and (
-                            (cn_live and not node_sum.get('cn'))
-                            or (in_live and not node_sum.get('intl'))
-                            or (ct_live and not node_sum.get('custom'))
-                        )
-                    )
+                    if row['published'] and cached_sum is not None and updated_cats:
+                        node_sum = cached_sum[3].get(row['id'])
+                        if node_sum is None:
+                            need_summary_refresh = True
+                        else:
+                            need_summary_refresh = bool(
+                                ('cn' in updated_cats and not node_sum.get('cn'))
+                                or ('intl' in updated_cats and not node_sum.get('intl'))
+                                or ('custom' in updated_cats and not node_sum.get('custom'))
+                            )
             if stored_samples or traces:
-                self.server.bump_obs_version(invalidate=bool(stored_samples and need_immediate))
+                self.server.bump_obs_version()
+                if stored_samples and need_summary_refresh:
+                    self.server.trigger_summary_refresh_async()
                 if stored_samples and row['published']:
                     self.server.sse.emit('public', 'latency', {
                         'node_id': row['id'], 'at': now, 'live_latency': next_snap,

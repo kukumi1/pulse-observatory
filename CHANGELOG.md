@@ -2,6 +2,11 @@
 
 All notable changes to **Pulse Observatory (心率跳动)** are documented in this file.
 
+## [1.4.6] - 2026-12-31
+
+### Fixed
+- **Public Frontend Instant-Load & Cache Avalanche Regression (`server.py`, `observations.py`, `latency_rollup.py`, `backups.py`, `live.js`)**: Fixed a regression where latency reports from unpublished nodes or nodes with stale `live_latencies` categories repeatedly triggered `bump_obs_version(invalidate=True)` every 5 seconds, wiping `network_summary_cache`, `report_summary_cache`, and `public_nodes_cache` and forcing public `/api/nodes` requests to block on full recomputation; added zero-lock in-memory `live_latencies` overlay onto cached `network_summary`, moved `public_nodes_cache` lookup before SQLite connection acquisition, added `block_summary_cache`, startup pre-compressed gzip for text JS/CSS/HTML assets, non-blocking SWR refresh on production config/node mutations, shortened `/api/agent/observations` SQLite write-lock window with `executemany`, pruned empty pulse SQL lookups in `build_network_summaries`, and upgraded the frontend `pulse.live.snap.v1` snapshot to a 7-day TTL with automatic quota-safe compaction and non-competing cold-start SSE attachment.
+
 ## [1.4.5] - 2026-12-30
 
 ### Changed

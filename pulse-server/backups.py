@@ -121,7 +121,7 @@ def _online_sqlite_copy(db_path: Path, raw_dst: Path) -> None:
         raw_dst.unlink(missing_ok=True)
     if not used_vacuum:
         with closing(sqlite3.connect(src_uri, uri=True, timeout=30.0)) as src, closing(sqlite3.connect(str(raw_dst), timeout=30.0)) as dst:
-            src.backup(dst)
+            src.backup(dst, pages=250, sleep=0.05)
     with closing(sqlite3.connect(str(raw_dst), timeout=30.0)) as dst:
         chk = dst.execute('PRAGMA quick_check').fetchone()
         if chk != ('ok',):

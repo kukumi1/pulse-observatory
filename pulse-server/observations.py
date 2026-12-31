@@ -680,20 +680,23 @@ class _SummaryBucket:
                 self.samples += cnt
                 self.pairs.append((val, ok_w))
                 if self.track_spark and ok_w > 0:
+                    hourly = self.hourly
                     hk = measured_at // 3600
-                    acc = self.hourly.get(hk)  # type: ignore[union-attr]
+                    acc = hourly.get(hk)  # type: ignore[union-attr]
                     if acc is None:
-                        self.hourly[hk] = [val * ok_w, float(ok_w)]  # type: ignore[index]
+                        hourly[hk] = [val * ok_w, float(ok_w)]  # type: ignore[index]
                     else:
                         acc[0] += val * ok_w
                         acc[1] += ok_w
-                    fk = measured_at // 300
-                    facc = self.fine.get(fk)  # type: ignore[union-attr]
-                    if facc is None:
-                        self.fine[fk] = [val * ok_w, float(ok_w)]  # type: ignore[index]
-                    else:
-                        facc[0] += val * ok_w
-                        facc[1] += ok_w
+                    if len(hourly) < 4:  # type: ignore[arg-type]
+                        fine = self.fine
+                        fk = measured_at // 300
+                        facc = fine.get(fk)  # type: ignore[union-attr]
+                        if facc is None:
+                            fine[fk] = [val * ok_w, float(ok_w)]  # type: ignore[index]
+                        else:
+                            facc[0] += val * ok_w
+                            facc[1] += ok_w
                 if self.last_ok_at is None or measured_at >= self.last_ok_at:
                     self.last_ok_at = measured_at
                     self.last_ok_ms = round(val, 2)
@@ -790,6 +793,7 @@ def query_recent_pulses(
     per_node_cn_regions: dict[int, set[str]] | None = None,
     family: str | None = None,
     include_custom: bool = True,
+    active_keys: set[tuple[int, int, str]] | None = None,
     limit: int = PULSE_LIMIT,
     now: int | None = None,
 ) -> tuple[dict[tuple, list[list]], dict[tuple, list[list]]]:
@@ -848,6 +852,8 @@ def query_recent_pulses(
                     if not node_regs or reg not in node_regs:
                         continue
                 for fam in fams:
+                    if active_keys is not None and (nid, tid, fam) not in active_keys:
+                        continue
                     rows = cur.execute(pk_sql, (nid, tid, fam, since_bucket, fetch_lim)).fetchall()
                     if not rows:
                         continue
@@ -866,6 +872,8 @@ def query_recent_pulses(
                 lit_fam = _host_literal_family(t[4])
                 c_fams = (lit_fam,) if (lit_fam in fams) else (() if lit_fam else fams)
                 for fam in c_fams:
+                    if active_keys is not None and (nid, tid, fam) not in active_keys:
+                        continue
                     rows = cur.execute(pk_sql, (nid, tid, fam, since_bucket, fetch_lim)).fetchall()
                     if not rows:
                         continue
@@ -969,20 +977,9 @@ def build_network_summaries(conn, published_ids: list[int], now: int | None = No
     except Exception:
         pass
 
-    cn_pulses, custom_pulses = query_recent_pulses(
-        conn,
-        published_ids,
-        targets=targets,
-        custom_bound_pairs=custom_bound_pairs,
-        regions=pulse_regions,
-        per_node_cn_regions=None,
-        include_custom=True,
-        limit=PULSE_LIMIT,
-        now=now,
-    )
-
     since_peak = now - PEAK_WINDOW_SECONDS
     since_day = now - DAY_WINDOW_SECONDS
+    since_pulse = ((now - PULSE_RAW_WINDOW_SECONDS) // 60) * 60
     trace_rows = conn.execute(
         f"SELECT node_id,target_id,family,route_label FROM route_traces "
         f"WHERE node_id IN ({placeholders}) AND direction='return' ORDER BY measured_at",
@@ -999,20 +996,25 @@ def build_network_summaries(conn, published_ids: list[int], now: int | None = No
     grouped_peak: dict[tuple, _SummaryBucket] = {}
     intl_day: dict[tuple, _SummaryBucket] = {}
     custom_day: dict[tuple, _SummaryBucket] = {}
+    active_pulse_keys: set[tuple[int, int, str]] = set()
+    targets_get = targets.get
     cur = _fetch_summary_rows(conn, published_ids, since_peak, since_day)
     for nid, tid, fam, mat, status, rtt_ms, sent, lost, n in cur:
-        t = targets.get(tid)
+        t = targets_get(tid)
         if not t:
             continue
         cat = t[0]
         if cat == 'cn':
-            key = (nid, t[1], t[2], fam)
+            reg = t[1]
+            key = (nid, reg, t[2], fam)
             if mat >= since_day:
                 b = grouped_day.get(key)
                 if b is None:
                     b = _SummaryBucket(track_spark=True)
                     grouped_day[key] = b
                 b.add(status, rtt_ms, sent, lost, mat, n)
+                if mat >= since_pulse and reg in pulse_regions:
+                    active_pulse_keys.add((nid, tid, fam))
             sec_in_day = (mat + 28800) % 86400
             if sec_in_day >= 72000 or sec_in_day < 3600:
                 b = grouped_peak.get(key)
@@ -1034,6 +1036,21 @@ def build_network_summaries(conn, published_ids: list[int], now: int | None = No
                 b = _SummaryBucket(track_spark=True)
                 custom_day[ckey] = b
             b.add(status, rtt_ms, sent, lost, mat, n)
+            if mat >= since_pulse:
+                active_pulse_keys.add((nid, tid, fam))
+
+    cn_pulses, custom_pulses = query_recent_pulses(
+        conn,
+        published_ids,
+        targets=targets,
+        custom_bound_pairs=custom_bound_pairs,
+        regions=pulse_regions,
+        per_node_cn_regions=None,
+        include_custom=True,
+        active_keys=active_pulse_keys,
+        limit=PULSE_LIMIT,
+        now=now,
+    )
 
     result: dict[int, dict] = {}
     all_cn_keys = set(grouped_day.keys()) | set(grouped_peak.keys()) | set(trace_labels.keys())

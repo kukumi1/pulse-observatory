@@ -42,6 +42,7 @@ CREATE INDEX IF NOT EXISTS latency_rollup_1h_node ON latency_rollup_1h(node_id,b
 CREATE INDEX IF NOT EXISTS latency_rollup_1h_bucket ON latency_rollup_1h(bucket);
 CREATE INDEX IF NOT EXISTS latency_target_idx ON latency_samples(target_id,measured_at);
 CREATE INDEX IF NOT EXISTS latency_node_bucket_idx ON latency_samples(node_id,bucket);
+CREATE INDEX IF NOT EXISTS route_traces_node_dir_idx ON route_traces(node_id,direction,measured_at);
 DROP INDEX IF EXISTS latency_node_idx;
 CREATE TABLE IF NOT EXISTS latency_purge_queue(
  kind TEXT NOT NULL CHECK(kind IN ('node','target')),

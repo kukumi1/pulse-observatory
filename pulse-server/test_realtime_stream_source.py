@@ -1,5 +1,6 @@
 """Real HTTP coverage for incremental heartbeats, live traffic and detached SSE."""
 
+import gzip
 import hashlib
 import json
 import os
@@ -461,6 +462,73 @@ class RealtimeTests(unittest.TestCase):
         for stream in (self.public, admin):
             stream.read()
             self.assertTrue(stream.isclosed())
+
+    def test_public_nodes_cache_no_avalanche_and_precompressed_assets(self):
+        pub_dir = Path(__file__).resolve().parent / 'frontend-live' / 'public'
+        with patch.dict(os.environ, {'PULSE_SERVE_PUBLIC_DIR': str(pub_dir)} if (pub_dir / 'index.html').is_file() else {}):
+            self.start(https=True)
+        pub_id, pub_tok = self.enroll('Published-HK')
+        self.seed(pub_tok)
+        unpub_id, unpub_tok = self.enroll('Hidden-Lab')
+        self.seed(unpub_tok)
+        self.api(f'/api/admin/nodes/{unpub_id}/publish', {'published': False}, self.admin)
+
+        cn_tid = self.api('/api/admin/targets', {
+            'name': '四川电信', 'category': 'cn', 'region': '四川', 'carrier': '电信',
+            'host': '1.1.1.1', 'port': 80, 'enabled': True,
+        }, self.admin)['id']
+        self.api('/api/agent/observations', {'latencies': [{
+            'target_id': cn_tid, 'family': 'ipv4', 'status': 'ok', 'rtt_ms': 31.5,
+            'sent': 3, 'lost': 0, 'measured_at': self.now,
+        }], 'traces': []}, pub_tok)
+
+        # Warm /api/nodes, then verify a cache hit opens zero SQLite connections.
+        first = self.api('/api/nodes')
+        self.assertEqual([n['id'] for n in first['nodes']], [pub_id])
+        self.assertIsNotNone(self.srv.network_summary_cache)
+        self.assertIsNotNone(self.srv.report_summary_cache)
+        self.assertIsNotNone(self.srv.block_summary_cache)
+        with patch.object(self.srv, 'connection', wraps=self.srv.connection) as db:
+            second = self.api('/api/nodes')
+            db.assert_not_called()
+        self.assertEqual(second, first)
+
+        # Regression: an unpublished node reporting latency must NOT wipe warm summary/report caches.
+        self.api('/api/agent/observations', {'latencies': [{
+            'target_id': cn_tid, 'family': 'ipv4', 'status': 'ok', 'rtt_ms': 42.0,
+            'sent': 3, 'lost': 0, 'measured_at': self.now,
+        }], 'traces': []}, unpub_tok)
+        self.assertIsNotNone(self.srv.network_summary_cache)
+        self.assertIsNotNone(self.srv.report_summary_cache)
+
+        # Regression: stale custom/intl keys in live_latencies must NOT trigger cache avalanche on CN reports.
+        with self.srv.live_lock:
+            self.srv.live_latencies.setdefault(pub_id, {})['custom'] = {
+                '999999': {'last_ms': 10.0, 'pulse_ms': 10.0, 'loss': 0, 'status': 'ok', 'family': 'ipv4', 'at': self.now}
+            }
+            self.srv.live_latencies[pub_id]['intl'] = {
+                '日本': {'ipv4': {'last_ms': 20.0, 'pulse_ms': 20.0, 'loss': 0, 'status': 'ok', 'at': self.now}}
+            }
+        self.api('/api/agent/observations', {'latencies': [{
+            'target_id': cn_tid, 'family': 'ipv4', 'status': 'ok', 'rtt_ms': 32.1,
+            'sent': 3, 'lost': 0, 'measured_at': self.now,
+        }], 'traces': []}, pub_tok)
+        self.assertIsNotNone(self.srv.network_summary_cache)
+        self.assertIsNotNone(self.srv.report_summary_cache)
+
+        # Production targets_changed keeps SWR summary cache warm (non-blocking) and preserves report cache.
+        self.srv.targets_changed()
+        self.assertIsNotNone(self.srv.network_summary_cache)
+        self.assertIsNotNone(self.srv.report_summary_cache)
+
+        # Precompressed gzip delivery for text JS/CSS assets when Accept-Encoding: gzip is sent.
+        with self.request('/admin.js', **{'Accept-Encoding': 'gzip'}) as resp:
+            self.assertEqual(resp.headers.get('Content-Encoding'), 'gzip')
+            self.assertEqual(gzip.decompress(resp.read()), self.srv.assets['/admin.js'])
+        if '/assets/live.js' in self.srv.public_bundle_assets:
+            with self.request('/assets/live.js', **{'Accept-Encoding': 'gzip'}) as resp:
+                self.assertEqual(resp.headers.get('Content-Encoding'), 'gzip')
+                self.assertEqual(gzip.decompress(resp.read()), self.srv.public_bundle_assets['/assets/live.js'][0])
 
 
 if __name__ == '__main__':
